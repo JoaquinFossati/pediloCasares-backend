@@ -15,6 +15,7 @@ router.get('/', productoController.listar);
 router.get('/mi-comercio', authenticate, authorize('comerciante'), productoController.miComercio);
 router.get('/:id', productoController.obtener);
 router.post('/', authenticate, authorize('admin', 'comerciante'), crearRules, validate, productoController.crear);
+router.post('/importar', authenticate, authorize('comerciante'), productoController.importar);
 router.patch('/:id', authenticate, authorize('admin', 'comerciante'), productoController.actualizar);
 router.put('/:id/variantes', authenticate, authorize('admin', 'comerciante'), productoController.actualizarVariantes);
 router.delete('/:id', authenticate, authorize('admin', 'comerciante'), productoController.eliminar);

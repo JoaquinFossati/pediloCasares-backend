@@ -178,4 +178,77 @@ const actualizarVariantes = async (req, res) => {
   }
 };
 
-module.exports = { listar, obtener, miComercio, crear, actualizar, eliminar, actualizarVariantes };
+// Importar productos en masa desde JSON (parseado en el frontend desde CSV/Excel)
+// Body: { productos: [{nombre, precio, categoria, descripcion}] }
+const importar = async (req, res) => {
+  const sequelize = require('../config/database');
+  const t = await sequelize.transaction();
+  try {
+    const { productos } = req.body;
+    if (!Array.isArray(productos) || productos.length === 0) {
+      await t.rollback();
+      return res.status(400).json({ error: 'No se recibieron productos' });
+    }
+
+    // Obtener el comercio del comerciante autenticado
+    const comercio = await Comercio.findOne({ where: { usuarioId: req.user.id } });
+    if (!comercio) {
+      await t.rollback();
+      return res.status(404).json({ error: 'No tenés un comercio asignado' });
+    }
+
+    // Cachear categorías existentes y crear las que faltan
+    const categoriasExistentes = await Categoria.findAll({ where: { comercioId: comercio.id } });
+    const catMap = {};
+    categoriasExistentes.forEach(c => { catMap[c.nombre.toLowerCase().trim()] = c.id; });
+
+    const resumen = { creados: 0, errores: [] };
+
+    for (const fila of productos) {
+      try {
+        const nombre = (fila.nombre || '').trim();
+        const precio = parseFloat(fila.precio);
+        if (!nombre || isNaN(precio) || precio < 0) {
+          resumen.errores.push(`Fila inválida: "${nombre || '(sin nombre)'}"`);
+          continue;
+        }
+
+        // Buscar o crear categoría
+        let categoriaId = null;
+        if (fila.categoria) {
+          const catKey = fila.categoria.toLowerCase().trim();
+          if (!catMap[catKey]) {
+            const nuevaCat = await Categoria.create(
+              { comercioId: comercio.id, nombre: fila.categoria.trim() },
+              { transaction: t }
+            );
+            catMap[catKey] = nuevaCat.id;
+          }
+          categoriaId = catMap[catKey];
+        }
+
+        await Producto.create({
+          comercioId:  comercio.id,
+          categoriaId,
+          nombre,
+          descripcion: (fila.descripcion || '').trim() || null,
+          precio,
+          disponible:  true,
+        }, { transaction: t });
+
+        resumen.creados++;
+      } catch (e) {
+        resumen.errores.push(`Error en "${fila.nombre}": ${e.message}`);
+      }
+    }
+
+    await t.commit();
+    res.json(resumen);
+  } catch (err) {
+    await t.rollback();
+    console.error(err);
+    res.status(500).json({ error: 'Error al importar productos' });
+  }
+};
+
+module.exports = { listar, obtener, miComercio, crear, actualizar, eliminar, actualizarVariantes, importar };
