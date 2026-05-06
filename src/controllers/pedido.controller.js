@@ -47,7 +47,7 @@ const PERMISOS_ESTADO = {
 const crear = async (req, res) => {
   const t = await sequelize.transaction();
   try {
-    const { comercioId, items, direccionEntrega, latitudEntrega, longitudEntrega, metodoPago, notas, tipoEntrega = 'delivery', programadoPara } = req.body;
+    const { comercioId, items, direccionEntrega, latitudEntrega, longitudEntrega, metodoPago, notas, tipoEntrega = 'delivery', programadoPara, forzar } = req.body;
     const clienteId = req.user.id;
 
     // Validar comercio abierto
@@ -67,13 +67,17 @@ const crear = async (req, res) => {
       }
     }
 
-    // Validar que el cliente no tenga pedido activo en este comercio
+    // Validar que el cliente no tenga pedido activo en este comercio (salvo que fuerce)
     const pedidoActivo = await Pedido.findOne({
       where: { clienteId, comercioId, estado: { [Op.in]: ESTADOS_ACTIVOS } },
     });
-    if (pedidoActivo) {
+    if (pedidoActivo && !forzar) {
       await t.rollback();
-      return res.status(409).json({ error: 'Ya tenés un pedido activo en este comercio' });
+      return res.status(409).json({
+        error: 'Ya tenés un pedido activo en este comercio',
+        pedidoActivoId: pedidoActivo.id,
+        pedidoActivoEstado: pedidoActivo.estado,
+      });
     }
 
     // Validar productos y calcular subtotal
@@ -792,6 +796,92 @@ const alertarLlegada = async (req, res) => {
   }
 };
 
+// Editar items de un pedido en estado pendiente/preparando (solo el cliente dueño)
+const editarItems = async (req, res) => {
+  const t = await sequelize.transaction();
+  try {
+    const { id } = req.params;
+    const { items } = req.body;
+    const clienteId = req.user.id;
+
+    const pedido = await Pedido.findOne({
+      where: { id, clienteId },
+      include: [{ model: Comercio, as: 'comercio' }],
+      transaction: t,
+    });
+    if (!pedido) {
+      await t.rollback();
+      return res.status(404).json({ error: 'Pedido no encontrado' });
+    }
+    if (!['pendiente', 'preparando'].includes(pedido.estado)) {
+      await t.rollback();
+      return res.status(400).json({ error: 'Solo podés editar pedidos en estado pendiente o preparando' });
+    }
+    if (!items || !items.length) {
+      await t.rollback();
+      return res.status(400).json({ error: 'El pedido debe tener al menos un item' });
+    }
+
+    const comercio = pedido.comercio;
+
+    // Recalcular con los nuevos items
+    let subtotal = 0;
+    const detallesData = [];
+    for (const item of items) {
+      const producto = await Producto.findOne({
+        where: { id: item.productoId, comercioId: pedido.comercioId, disponible: true },
+      });
+      if (!producto) {
+        await t.rollback();
+        return res.status(400).json({ error: `Producto ${item.productoId} no disponible` });
+      }
+      const itemSubtotal = parseFloat(producto.precio) * item.cantidad;
+      subtotal += itemSubtotal;
+      detallesData.push({
+        pedidoId: pedido.id,
+        productoId: producto.id,
+        nombreProducto: producto.nombre,
+        cantidad: item.cantidad,
+        precioUnitario: producto.precio,
+        subtotal: itemSubtotal,
+        tiempoPreparacion: producto.tiempoPreparacion || null,
+        variantes: item.variantes || null,
+        observaciones: item.observaciones?.trim() || null,
+      });
+    }
+
+    const costoEnvio = parseFloat(pedido.costoEnvio) || 0;
+    const total = subtotal + costoEnvio;
+
+    // Eliminar detalles anteriores y crear los nuevos
+    await DetallePedido.destroy({ where: { pedidoId: pedido.id }, transaction: t });
+    await DetallePedido.bulkCreate(detallesData, { transaction: t });
+    await pedido.update({ subtotal, total }, { transaction: t });
+
+    await t.commit();
+
+    // Notificar al comerciante
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`user:${comercio.usuarioId}`).emit('pedido:editado', { pedidoId: pedido.id, numeroPedido: pedido.numeroPedido });
+    }
+
+    const pedidoActualizado = await Pedido.findByPk(pedido.id, {
+      include: [
+        { model: DetallePedido, as: 'detalles' },
+        { model: Comercio, as: 'comercio', attributes: ['id', 'nombre', 'direccion'] },
+        { model: User, as: 'cliente', attributes: ['id', 'nombre', 'telefono'] },
+      ],
+    });
+
+    res.json(pedidoActualizado);
+  } catch (err) {
+    await t.rollback();
+    console.error(err);
+    res.status(500).json({ error: 'Error al editar pedido' });
+  }
+};
+
 module.exports = {
   crear,
   obtener,
@@ -808,4 +898,5 @@ module.exports = {
   calificar,
   alertarLlegada,
   pedidosDisponibles,
+  editarItems,
 };

@@ -125,5 +125,6 @@ router.post('/:id/confirmar-entrega', authenticate, authorize('delivery'), pedid
 router.post('/:id/liberar', authenticate, authorize('delivery'), pedidoController.liberarPedido);
 router.post('/:id/calificar', authenticate, authorize('cliente'), pedidoController.calificar);
 router.post('/:id/alertar-llegada', authenticate, authorize('delivery'), pedidoController.alertarLlegada);
+router.put('/:id/items', authenticate, authorize('cliente'), body('items').isArray({ min: 1 }), validate, pedidoController.editarItems);
 
 module.exports = router;
