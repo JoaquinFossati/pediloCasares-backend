@@ -97,7 +97,7 @@ const actualizar = async (req, res) => {
     }
 
     const campos = ['nombre', 'descripcion', 'precio', 'foto', 'disponible', 'orden',
-                    'categoriaId', 'permiteMedia', 'tiempoPreparacion', 'tieneVariantes', 'unidadesMaximas'];
+                    'categoriaId', 'permiteMedia', 'tiempoPreparacion', 'tieneVariantes', 'unidadesMaximas', 'precioVariable'];
     campos.forEach(c => { if (req.body[c] !== undefined) producto[c] = req.body[c]; });
 
     await producto.save();
@@ -163,7 +163,12 @@ const actualizarVariantes = async (req, res) => {
 
     if (variantes.length > 0) {
       await VarianteProducto.bulkCreate(
-        variantes.map((v, i) => ({ productoId: producto.id, nombre: v.nombre, orden: i }))
+        variantes.map((v, i) => ({
+          productoId: producto.id,
+          nombre: v.nombre,
+          orden: i,
+          precio: v.precio != null ? parseFloat(v.precio) : null,
+        }))
       );
     }
 

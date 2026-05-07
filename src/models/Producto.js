@@ -52,6 +52,12 @@ const Producto = sequelize.define('Producto', {
     defaultValue: false,
     allowNull: false,
   },
+  precioVariable: {
+    type: DataTypes.BOOLEAN,
+    defaultValue: false,
+    allowNull: false,
+    comment: 'Si true, cada variante tiene su propio precio',
+  },
   unidadesMaximas: {
     type:      DataTypes.INTEGER,
     allowNull: true,

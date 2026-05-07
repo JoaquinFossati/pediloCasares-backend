@@ -1,6 +1,6 @@
 const { Op } = require('sequelize');
 const sequelize = require('../config/database');
-const { Pedido, DetallePedido, Producto, Comercio, User } = require('../models');
+const { Pedido, DetallePedido, Producto, Comercio, User, VarianteProducto } = require('../models');
 const { sendPush } = require('../utils/notifications');
 const { distribuirPedido, distribuirRetiroEfectivo } = require('../services/wallet.service');
 const { crearNotificacion } = require('../services/notificacion.service');
@@ -91,13 +91,27 @@ const crear = async (req, res) => {
         await t.rollback();
         return res.status(400).json({ error: `Producto ${item.productoId} no disponible` });
       }
-      const itemSubtotal = parseFloat(producto.precio) * item.cantidad;
+      let itemSubtotal;
+      let precioUnitario;
+
+      if (producto.precioVariable && item.variantes?.length) {
+        // Calcular desde los precios individuales de cada variante en la DB
+        const variantesDB = await VarianteProducto.findAll({ where: { productoId: producto.id } });
+        const precioMap = {};
+        variantesDB.forEach(v => { precioMap[v.id] = parseFloat(v.precio) || 0; });
+        itemSubtotal = item.variantes.reduce((sum, v) => sum + (precioMap[v.varianteId] || 0) * v.cantidad, 0);
+        precioUnitario = itemSubtotal;
+      } else {
+        itemSubtotal = parseFloat(producto.precio) * item.cantidad;
+        precioUnitario = parseFloat(producto.precio);
+      }
+
       subtotal += itemSubtotal;
       detallesData.push({
         productoId: producto.id,
         nombreProducto: producto.nombre,
         cantidad: item.cantidad,
-        precioUnitario: producto.precio,
+        precioUnitario,
         subtotal: itemSubtotal,
         tiempoPreparacion: producto.tiempoPreparacion || null,
         variantes: item.variantes || null,

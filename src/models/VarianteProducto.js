@@ -19,6 +19,12 @@ const VarianteProducto = sequelize.define('VarianteProducto', {
     type: DataTypes.INTEGER,
     defaultValue: 0,
   },
+  precio: {
+    type: DataTypes.DECIMAL(10, 2),
+    allowNull: true,
+    defaultValue: null,
+    comment: 'Precio individual de la variante (solo para productos con precioVariable=true)',
+  },
 }, {
   tableName: 'variantes_producto',
   timestamps: false,
