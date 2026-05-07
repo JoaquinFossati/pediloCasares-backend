@@ -26,7 +26,7 @@ const obtener = async (req, res) => {
           model: Categoria, as: 'categorias',
           include: [{
             model: Producto, as: 'productos', where: { disponible: true }, required: false,
-            include: [{ model: VarianteProducto, as: 'variantes', attributes: ['id', 'nombre', 'orden'], order: [['orden', 'ASC']] }],
+            include: [{ model: VarianteProducto, as: 'variantes', attributes: ['id', 'nombre', 'orden', 'precio'], order: [['orden', 'ASC']] }],
           }],
           order: [['orden', 'ASC']],
         },
