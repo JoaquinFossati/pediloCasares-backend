@@ -44,7 +44,8 @@ const obtener = async (req, res) => {
 const crear = async (req, res) => {
   try {
     const { comercioId, categoriaId, nombre, descripcion, precio, foto, disponible, orden,
-            permiteMedia, tiempoPreparacion, tieneVariantes, variantes } = req.body;
+            permiteMedia, tiempoPreparacion, tieneVariantes, variantes,
+            vendePorPeso, unidadPeso, pasoPeso, pesoMinimo } = req.body;
 
     const comercio = await Comercio.findByPk(comercioId);
     if (!comercio) return res.status(404).json({ error: 'Comercio no encontrado' });
@@ -61,11 +62,17 @@ const crear = async (req, res) => {
     }
 
     const { unidadesMaximas } = req.body;
+    const esPeso = vendePorPeso === true;
     const producto = await Producto.create({
       comercioId, categoriaId, nombre, descripcion, precio, foto, disponible, orden,
-      permiteMedia, tiempoPreparacion: tiempoPreparacion || null,
-      tieneVariantes: tieneVariantes === true,
+      permiteMedia: esPeso ? false : permiteMedia,
+      tiempoPreparacion: tiempoPreparacion || null,
+      tieneVariantes: esPeso ? false : tieneVariantes === true,
       unidadesMaximas: tieneVariantes && unidadesMaximas ? parseInt(unidadesMaximas, 10) : null,
+      vendePorPeso: esPeso,
+      unidadPeso:   esPeso ? (unidadPeso || 'kg') : null,
+      pasoPeso:     esPeso && pasoPeso  ? parseFloat(pasoPeso)  : null,
+      pesoMinimo:   esPeso && pesoMinimo ? parseFloat(pesoMinimo) : null,
     });
 
     // Crear variantes si aplica
@@ -97,7 +104,8 @@ const actualizar = async (req, res) => {
     }
 
     const campos = ['nombre', 'descripcion', 'precio', 'foto', 'disponible', 'orden',
-                    'categoriaId', 'permiteMedia', 'tiempoPreparacion', 'tieneVariantes', 'unidadesMaximas', 'precioVariable'];
+                    'categoriaId', 'permiteMedia', 'tiempoPreparacion', 'tieneVariantes', 'unidadesMaximas', 'precioVariable',
+                    'vendePorPeso', 'unidadPeso', 'pasoPeso', 'pesoMinimo'];
     campos.forEach(c => { if (req.body[c] !== undefined) producto[c] = req.body[c]; });
 
     await producto.save();

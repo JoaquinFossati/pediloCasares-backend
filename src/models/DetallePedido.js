@@ -16,9 +16,9 @@ const DetallePedido = sequelize.define('DetallePedido', {
     allowNull: false,
   },
   cantidad: {
-    type: DataTypes.DECIMAL(5, 1),
+    type: DataTypes.DECIMAL(8, 3),
     allowNull: false,
-    validate: { min: 0.5 },
+    validate: { min: 0.001 },
   },
   precioUnitario: {
     type: DataTypes.DECIMAL(10, 2),

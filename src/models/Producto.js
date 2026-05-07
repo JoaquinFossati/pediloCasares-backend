@@ -64,6 +64,27 @@ const Producto = sequelize.define('Producto', {
     defaultValue: null,
     comment:   'Unidades totales a distribuir entre variantes (ej: 12 para una docena)',
   },
+  vendePorPeso: {
+    type: DataTypes.BOOLEAN,
+    defaultValue: false,
+    allowNull: false,
+    comment: 'Si true, el producto se vende por peso/volumen (precio es por unidad de medida)',
+  },
+  unidadPeso: {
+    type: DataTypes.STRING(20),
+    allowNull: true,
+    comment: 'Unidad de medida: kg, g, lt, ml, unidad',
+  },
+  pasoPeso: {
+    type: DataTypes.DECIMAL(8, 3),
+    allowNull: true,
+    comment: 'Incremento mínimo de selección (ej: 0.25 para pasos de 250g cuando unidad=kg)',
+  },
+  pesoMinimo: {
+    type: DataTypes.DECIMAL(8, 3),
+    allowNull: true,
+    comment: 'Cantidad mínima de pedido; si null, usa pasoPeso como mínimo',
+  },
 }, {
   tableName: 'productos',
   timestamps: true,
