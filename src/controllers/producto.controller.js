@@ -1,6 +1,6 @@
 const { Producto, Comercio, Categoria, VarianteProducto } = require('../models');
 
-const VARIANTES_INCLUDE = { model: VarianteProducto, as: 'variantes', attributes: ['id', 'nombre', 'orden'], order: [['orden', 'ASC']] };
+const VARIANTES_INCLUDE = { model: VarianteProducto, as: 'variantes', attributes: ['id', 'nombre', 'orden', 'precio'], order: [['orden', 'ASC']] };
 
 const listar = async (req, res) => {
   try {
