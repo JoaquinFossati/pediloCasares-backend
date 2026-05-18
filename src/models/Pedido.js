@@ -111,6 +111,10 @@ const Pedido = sequelize.define('Pedido', {
     defaultValue: 'delivery',
     allowNull: false,
   },
+  cuponId: {
+    type: DataTypes.UUID,
+    allowNull: true,
+  },
 }, {
   tableName: 'pedidos',
   timestamps: true,

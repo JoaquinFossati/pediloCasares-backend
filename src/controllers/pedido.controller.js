@@ -1,6 +1,6 @@
 const { Op } = require('sequelize');
 const sequelize = require('../config/database');
-const { Pedido, DetallePedido, Producto, Comercio, User, VarianteProducto } = require('../models');
+const { Pedido, DetallePedido, Producto, Comercio, User, VarianteProducto, Cupon } = require('../models');
 const { sendPush } = require('../utils/notifications');
 const { distribuirPedido, distribuirRetiroEfectivo } = require('../services/wallet.service');
 const { crearNotificacion } = require('../services/notificacion.service');
@@ -47,7 +47,7 @@ const PERMISOS_ESTADO = {
 const crear = async (req, res) => {
   const t = await sequelize.transaction();
   try {
-    const { comercioId, items, direccionEntrega, latitudEntrega, longitudEntrega, metodoPago, notas, tipoEntrega = 'delivery', programadoPara, forzar } = req.body;
+    const { comercioId, items, direccionEntrega, latitudEntrega, longitudEntrega, metodoPago, notas, tipoEntrega = 'delivery', programadoPara, forzar, cuponCodigo } = req.body;
     const clienteId = req.user.id;
 
     // Validar comercio abierto
@@ -120,8 +120,30 @@ const crear = async (req, res) => {
     }
 
     const costoEnvio = tipoEntrega === 'retiro' ? 0 : (parseFloat(comercio.costoEnvio) || 0);
-    const total = subtotal + costoEnvio;
-    const expiraEn = new Date(Date.now() + 5 * 60 * 1000);
+    const expiraEn   = new Date(Date.now() + 5 * 60 * 1000);
+
+    // Aplicar cupón si se proporcionó
+    let descuento = 0;
+    let cuponId   = null;
+    if (cuponCodigo) {
+      const cupon = await Cupon.findOne({
+        where: { codigo: String(cuponCodigo).toUpperCase().trim(), comercioId, activo: true },
+      });
+      if (cupon) {
+        const ahora       = new Date();
+        const vigente     = !cupon.fechaVencimiento || ahora <= new Date(cupon.fechaVencimiento);
+        const conUsos     = cupon.usosMaximos === null || cupon.usosActuales < cupon.usosMaximos;
+        const cumpleMin   = !cupon.minimoCompra || subtotal >= parseFloat(cupon.minimoCompra);
+        if (vigente && conUsos && cumpleMin) {
+          descuento = cupon.tipo === 'porcentaje'
+            ? Math.round(subtotal * parseFloat(cupon.valor) / 100 * 100) / 100
+            : Math.min(parseFloat(cupon.valor), subtotal);
+          cuponId = cupon.id;
+        }
+      }
+    }
+
+    const total = subtotal + costoEnvio - descuento;
 
     const pedido = await Pedido.create({
       clienteId,
@@ -131,7 +153,8 @@ const crear = async (req, res) => {
       ...(longitudEntrega != null ? { longitudEntrega } : {}),
       subtotal,
       costoEnvio,
-      descuento: 0,
+      descuento,
+      cuponId,
       total,
       metodoPago,
       notas,
@@ -150,6 +173,11 @@ const crear = async (req, res) => {
     );
 
     await t.commit();
+
+    // Registrar uso del cupón (fuera de la transacción para no bloquear)
+    if (cuponId) {
+      Cupon.increment('usosActuales', { where: { id: cuponId } }).catch(console.error);
+    }
 
     const pedidoCompleto = await Pedido.findByPk(pedido.id, {
       include: [

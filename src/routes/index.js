@@ -11,6 +11,7 @@ const dashboardRoutes = require('./dashboard.routes');
 const uploadRoutes = require('./upload.routes');
 const walletRoutes = require('./wallet.routes');
 const notificacionRoutes = require('./notificacion.routes');
+const cuponRoutes        = require('./cupon.routes');
 
 router.use('/auth', authRoutes);
 router.use('/comercios', comercioRoutes);
@@ -23,6 +24,7 @@ router.use('/chat', require('./chat.routes'));
 router.use('/upload', uploadRoutes);
 router.use('/wallet', walletRoutes);
 router.use('/notificaciones', notificacionRoutes);
+router.use('/cupones',        cuponRoutes);
 
 router.get('/', (req, res) => {
   res.json({ message: 'DeliveryCS API v1.0' });
