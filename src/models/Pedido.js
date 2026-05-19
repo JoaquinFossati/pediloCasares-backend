@@ -115,6 +115,27 @@ const Pedido = sequelize.define('Pedido', {
     type: DataTypes.UUID,
     allowNull: true,
   },
+  // ── Pago online ──────────────────────────────────────────────────────
+  // Billetera elegida cuando metodoPago = 'transferencia':
+  // mercadopago | banco_nacion | cuenta_dni | naranjax | uala | otro
+  billetera: {
+    type: DataTypes.STRING(30),
+    allowNull: true,
+  },
+  // Estado del pago digital: null (efectivo), 'pendiente', 'pagado', 'rechazado'
+  pagoEstado: {
+    type: DataTypes.STRING(20),
+    allowNull: true,
+  },
+  // MercadoPago
+  mpPreferenciaId: {
+    type: DataTypes.STRING,
+    allowNull: true,
+  },
+  mpPaymentId: {
+    type: DataTypes.STRING,
+    allowNull: true,
+  },
 }, {
   tableName: 'pedidos',
   timestamps: true,

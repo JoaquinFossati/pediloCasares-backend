@@ -1,0 +1,183 @@
+const { MercadoPagoConfig, Preference, Payment } = require('mercadopago');
+const { Pedido } = require('../models');
+const { getIO } = require('../config/socketInstance');
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+const getMPClient = () => {
+  if (!process.env.MP_ACCESS_TOKEN) {
+    throw new Error('MP_ACCESS_TOKEN no configurado en .env');
+  }
+  return new MercadoPagoConfig({
+    accessToken: process.env.MP_ACCESS_TOKEN,
+    options: { timeout: 10000 },
+  });
+};
+
+// ── POST /pagos/mp/preferencia ─────────────────────────────────────────────
+// Cliente pide el link de pago para su pedido (se llama desde PedidoConfirmadoScreen)
+const crearPreferencia = async (req, res) => {
+  const { pedidoId } = req.body;
+  const clienteId    = req.user.id;
+
+  try {
+    const pedido = await Pedido.findOne({ where: { id: pedidoId, clienteId } });
+    if (!pedido)                          return res.status(404).json({ error: 'Pedido no encontrado' });
+    if (pedido.billetera !== 'mercadopago') return res.status(400).json({ error: 'Este pedido no usa MercadoPago' });
+    if (pedido.pagoEstado === 'pagado')   return res.status(400).json({ error: 'El pedido ya fue pagado' });
+
+    const client     = getMPClient();
+    const preference = new Preference(client);
+
+    const webhookUrl = process.env.MP_WEBHOOK_URL ||
+      `${process.env.BASE_URL}/api/pagos/mp/webhook`;
+
+    const response = await preference.create({
+      body: {
+        items: [{
+          id:          pedido.id,
+          title:       `Pedido #${pedido.numeroPedido} - PediloCasares`,
+          quantity:    1,
+          unit_price:  parseFloat(pedido.total),
+          currency_id: 'ARS',
+        }],
+        external_reference:   pedido.id,
+        notification_url:     webhookUrl,
+        back_urls: {
+          success: webhookUrl.replace('/webhook', '/back?status=approved'),
+          failure: webhookUrl.replace('/webhook', '/back?status=rejected'),
+          pending: webhookUrl.replace('/webhook', '/back?status=pending'),
+        },
+        auto_return: 'approved',
+      },
+    });
+
+    // Guardar el ID de la preferencia en el pedido
+    await pedido.update({ mpPreferenciaId: response.id });
+
+    res.json({
+      preferenceId:     response.id,
+      initPoint:        response.init_point,         // producción
+      sandboxInitPoint: response.sandbox_init_point,  // testing
+    });
+  } catch (err) {
+    console.error('[MP] crearPreferencia error:', err.message || err);
+    res.status(500).json({ error: 'No se pudo generar el link de pago. Intentá de nuevo.' });
+  }
+};
+
+// ── POST /pagos/mp/webhook ─────────────────────────────────────────────────
+// Recibe notificaciones IPN/Webhook de MercadoPago (sin autenticación)
+const webhook = async (req, res) => {
+  // Respondemos 200 INMEDIATAMENTE para que MP no reintente
+  res.sendStatus(200);
+
+  try {
+    const { type, data, action } = req.body;
+
+    // Sólo nos importan los eventos de pago aprobado/rechazado
+    if (type !== 'payment' && action !== 'payment.updated' && action !== 'payment.created') return;
+
+    const paymentId = data?.id;
+    if (!paymentId) return;
+
+    const client     = getMPClient();
+    const paymentApi = new Payment(client);
+    const payment    = await paymentApi.get({ id: paymentId });
+
+    if (!payment?.external_reference) return;
+
+    const pedidoId = payment.external_reference;
+    const status   = payment.status; // 'approved' | 'rejected' | 'pending' | 'in_process'
+
+    const pedido = await Pedido.findByPk(pedidoId);
+    if (!pedido) return;
+
+    let nuevoEstado = 'pendiente';
+    if (status === 'approved') nuevoEstado = 'pagado';
+    else if (status === 'rejected' || status === 'cancelled') nuevoEstado = 'rechazado';
+
+    await pedido.update({
+      pagoEstado:  nuevoEstado,
+      mpPaymentId: String(paymentId),
+    });
+
+    console.log(`[MP] Pedido ${pedidoId} → pagoEstado: ${nuevoEstado} (status MP: ${status})`);
+
+    // Notificar en tiempo real si el pago fue aprobado
+    if (nuevoEstado === 'pagado') {
+      const io = getIO();
+      if (io) {
+        io.to(`user:${pedido.comercioId}`).emit('pago:confirmado', {
+          pedidoId,
+          numeroPedido: pedido.numeroPedido,
+        });
+        io.to(`user:${pedido.clienteId}`).emit('pago:confirmado', { pedidoId });
+      }
+    }
+  } catch (err) {
+    console.error('[MP] webhook error:', err.message || err);
+  }
+};
+
+// ── GET /pagos/mp/back ──────────────────────────────────────────────────────
+// Back URL de MP después de pagar en el browser (solo informativo)
+const back = (req, res) => {
+  res.json({ ok: true, message: 'Volvé a la app para ver el estado de tu pedido.' });
+};
+
+// ── PATCH /pagos/:pedidoId/confirmar ─────────────────────────────────────
+// Comerciante o admin confirma un pago manual (transferencia bancaria)
+const confirmarManual = async (req, res) => {
+  const { pedidoId } = req.params;
+  const { rol, id: userId } = req.user;
+
+  try {
+    let pedido;
+
+    if (rol === 'admin') {
+      pedido = await Pedido.findByPk(pedidoId);
+    } else {
+      // Comerciante: sólo puede confirmar pedidos de su propio comercio
+      const { Comercio } = require('../models');
+      const comercio = await Comercio.findOne({ where: { usuarioId: userId } });
+      if (!comercio) return res.status(403).json({ error: 'No tenés un comercio' });
+      pedido = await Pedido.findOne({ where: { id: pedidoId, comercioId: comercio.id } });
+    }
+
+    if (!pedido)                            return res.status(404).json({ error: 'Pedido no encontrado' });
+    if (pedido.metodoPago === 'efectivo')   return res.status(400).json({ error: 'El pago en efectivo no necesita confirmación' });
+    if (pedido.pagoEstado === 'pagado')     return res.status(400).json({ error: 'El pago ya fue confirmado' });
+
+    await pedido.update({ pagoEstado: 'pagado' });
+
+    const io = getIO();
+    if (io) {
+      io.to(`user:${pedido.clienteId}`).emit('pago:confirmado', { pedidoId });
+    }
+
+    res.json({ ok: true, pagoEstado: 'pagado' });
+  } catch (err) {
+    console.error('[pago] confirmarManual error:', err.message || err);
+    res.status(500).json({ error: 'Error al confirmar el pago' });
+  }
+};
+
+// ── PATCH /pagos/:pedidoId/rechazar ─────────────────────────────────────
+// Admin rechaza / anula un pago
+const rechazarManual = async (req, res) => {
+  const { pedidoId } = req.params;
+
+  try {
+    const pedido = await Pedido.findByPk(pedidoId);
+    if (!pedido) return res.status(404).json({ error: 'Pedido no encontrado' });
+
+    await pedido.update({ pagoEstado: 'rechazado' });
+    res.json({ ok: true, pagoEstado: 'rechazado' });
+  } catch (err) {
+    console.error('[pago] rechazarManual error:', err.message || err);
+    res.status(500).json({ error: 'Error al rechazar el pago' });
+  }
+};
+
+module.exports = { crearPreferencia, webhook, back, confirmarManual, rechazarManual };

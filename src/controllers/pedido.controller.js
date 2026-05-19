@@ -47,7 +47,7 @@ const PERMISOS_ESTADO = {
 const crear = async (req, res) => {
   const t = await sequelize.transaction();
   try {
-    const { comercioId, items, direccionEntrega, latitudEntrega, longitudEntrega, metodoPago, notas, tipoEntrega = 'delivery', programadoPara, forzar, cuponCodigo } = req.body;
+    const { comercioId, items, direccionEntrega, latitudEntrega, longitudEntrega, metodoPago, billetera, notas, tipoEntrega = 'delivery', programadoPara, forzar, cuponCodigo } = req.body;
     const clienteId = req.user.id;
 
     // Validar comercio abierto
@@ -157,6 +157,8 @@ const crear = async (req, res) => {
       cuponId,
       total,
       metodoPago,
+      billetera:    billetera || null,
+      pagoEstado:   metodoPago === 'efectivo' ? null : 'pendiente',
       notas,
       tipoEntrega,
       programadoPara: programadoPara ? new Date(programadoPara) : null,
