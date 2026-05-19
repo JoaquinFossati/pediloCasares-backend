@@ -61,8 +61,15 @@ const crearPreferencia = async (req, res) => {
       sandboxInitPoint: response.sandbox_init_point,  // testing
     });
   } catch (err) {
-    console.error('[MP] crearPreferencia error:', err.message || err);
-    res.status(500).json({ error: 'No se pudo generar el link de pago. Intentá de nuevo.' });
+    // Log completo para diagnóstico
+    console.error('[MP] crearPreferencia error:', JSON.stringify({
+      message: err.message,
+      status:  err.status,
+      cause:   err.cause,
+      error:   err.error,
+    }, null, 2));
+    const detail = err.cause?.message || err.error || err.message || 'Error desconocido';
+    res.status(500).json({ error: `No se pudo generar el link de pago: ${detail}` });
   }
 };
 
