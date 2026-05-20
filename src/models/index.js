@@ -11,6 +11,7 @@ const Mensaje = require('./Mensaje');
 const MovimientoWallet = require('./MovimientoWallet');
 const Notificacion = require('./Notificacion');
 const Cupon = require('./Cupon');
+const AdminSocio = require('./AdminSocio');
 
 // User → Comercio
 User.hasMany(Comercio, { foreignKey: 'usuarioId', as: 'comercios' });
@@ -88,4 +89,4 @@ Cupon.belongsTo(Comercio, { foreignKey: 'comercioId', as: 'comercio' });
 Pedido.belongsTo(Cupon, { foreignKey: 'cuponId', as: 'cupon' });
 Cupon.hasMany(Pedido, { foreignKey: 'cuponId', as: 'pedidos' });
 
-module.exports = { User, Comercio, Categoria, Producto, VarianteProducto, Pedido, DetallePedido, Direccion, Transaccion, Mensaje, MovimientoWallet, Notificacion, Cupon };
+module.exports = { User, Comercio, Categoria, Producto, VarianteProducto, Pedido, DetallePedido, Direccion, Transaccion, Mensaje, MovimientoWallet, Notificacion, Cupon, AdminSocio };

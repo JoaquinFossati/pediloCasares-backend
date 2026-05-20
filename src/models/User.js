@@ -76,6 +76,11 @@ const User = sequelize.define('User', {
     type: DataTypes.STRING,
     allowNull: true,
   },
+  // Alias de MercadoPago / banco para recibir retiros de la billetera
+  aliasRetiro: {
+    type: DataTypes.STRING(100),
+    allowNull: true,
+  },
   ultimaActividad: {
     type: DataTypes.DATE,
     allowNull: true,
