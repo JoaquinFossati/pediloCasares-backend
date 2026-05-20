@@ -32,61 +32,104 @@ const mover = async (usuarioId, monto, concepto, descripcion, pedidoId = null, t
   return saldoNuevo;
 };
 
+// ── Helper para obtener el admin principal ────────────────────────────────────
+const getAdmin = async (t) => {
+  const admin = await User.findOne({
+    where: { rol: 'admin' },
+    order: [['createdAt', 'ASC']],
+    attributes: ['id'],
+    transaction: t,
+  });
+  if (!admin) throw new Error('No hay admin configurado');
+  return admin;
+};
+
 /**
- * Distribuye el dinero de un pedido entregado.
- * Llamar dentro de una transacción existente.
+ * PASO 1 — Acredita el total del pedido en la wallet del admin.
+ * Se llama cuando el pago online es confirmado (MP webhook / confirmarManual).
+ * El dinero queda en "standby" en el admin hasta que el pedido sea entregado.
+ *
+ * Idempotente: si pagoAcreditadoAdmin ya es true no hace nada.
+ */
+const acreditarPagoAdmin = async (pedido) => {
+  // Idempotencia: no acreditar dos veces
+  if (pedido.pagoAcreditadoAdmin) return;
+
+  const t = await sequelize.transaction();
+  try {
+    const admin = await getAdmin(t);
+
+    await mover(
+      admin.id,
+      +parseFloat(pedido.total),
+      'pago_recibido',
+      `Pago recibido pedido #${pedido.numeroPedido}`,
+      pedido.id,
+      t
+    );
+
+    await pedido.update({ pagoAcreditadoAdmin: true }, { transaction: t });
+
+    await t.commit();
+  } catch (err) {
+    await t.rollback();
+    console.error('[wallet] Error al acreditar pago al admin:', err.message);
+    throw err;
+  }
+};
+
+/**
+ * PASO 2 — Distribuye los fondos de un pedido entregado con delivery.
+ * Se llama cuando el delivery confirma la entrega con el código.
  *
  * Fórmulas:
- *   comision        = subtotal × (comisionPorcentaje / 100)
+ *   comision         = subtotal × (comisionPorcentaje / 100)
  *   comercianteShare = subtotal − comision
  *   deliveryShare    = costoEnvio
  *   adminNeto        = comision
  *
- * Efectivo: delivery recibe el cash físico → se debita su wallet por total,
- *           luego se acredita su deliveryShare (neto: −subtotal).
- * Transferencia: admin recibió el dinero externamente → se acredita por total,
- *                luego distribuye.
+ * Efectivo: delivery cobró el cash físicamente →
+ *   1. delivery −total (efectivo_cobrado) + admin +total (pago_recibido)
+ *   2. admin −comercianteShare → comerciante
+ *   3. admin −deliveryShare   → delivery
+ *
+ * Transferencia: admin ya recibió el total vía acreditarPagoAdmin →
+ *   1. admin −comercianteShare → comerciante
+ *   2. admin −deliveryShare   → delivery
+ *   (sin acreditar al admin de nuevo)
  */
 const distribuirPedido = async (pedido) => {
   const t = await sequelize.transaction();
   try {
-    const subtotal       = parseFloat(pedido.subtotal);
-    const costoEnvio     = parseFloat(pedido.costoEnvio);
-    const total          = parseFloat(pedido.total);
-    const comisionPct    = parseFloat(pedido.comercio?.comisionPorcentaje ?? 10);
-    const comision       = parseFloat((subtotal * comisionPct / 100).toFixed(2));
+    const subtotal         = parseFloat(pedido.subtotal);
+    const costoEnvio       = parseFloat(pedido.costoEnvio);
+    const total            = parseFloat(pedido.total);
+    const comisionPct      = parseFloat(pedido.comercio?.comisionPorcentaje ?? 10);
+    const comision         = parseFloat((subtotal * comisionPct / 100).toFixed(2));
     const comercianteShare = parseFloat((subtotal - comision).toFixed(2));
-    const deliveryShare  = costoEnvio;
-    const num            = pedido.numeroPedido;
-    const pid            = pedido.id;
-    const deliveryId     = pedido.deliveryId;
+    const deliveryShare    = costoEnvio;
+    const num              = pedido.numeroPedido;
+    const pid              = pedido.id;
+    const deliveryId       = pedido.deliveryId;
     const comercianteUserId = pedido.comercio.usuarioId;
 
-    // Encontrar el Admin Principal (el primer admin creado)
-    const admin = await User.findOne({
-      where: { rol: 'admin' },
-      order: [['createdAt', 'ASC']],
-      attributes: ['id'],
-      transaction: t,
-    });
-    if (!admin) throw new Error('No hay admin configurado');
+    const admin = await getAdmin(t);
 
     if (pedido.metodoPago === 'efectivo') {
       // Delivery cobró el efectivo físicamente → debe el total al sistema
-      await mover(deliveryId,  -total, 'efectivo_cobrado', `Efectivo cobrado pedido #${num}`, pid, t);
-      // Admin recibe conceptualmente ese total
-      await mover(admin.id,   +total, 'pago_recibido',    `Efectivo pedido #${num}`,          pid, t);
-    } else {
-      // Transferencia / tarjeta: admin recibió el dinero del cliente
-      await mover(admin.id,   +total, 'pago_recibido', `Pago pedido #${num}`, pid, t);
+      await mover(deliveryId, -total,  'efectivo_cobrado', `Efectivo cobrado pedido #${num}`, pid, t);
+      // Admin recibe ese total (efectivo entra al sistema)
+      await mover(admin.id,  +total,  'pago_recibido',    `Efectivo pedido #${num}`,          pid, t);
     }
+    // Para transferencia: admin ya tiene el dinero desde acreditarPagoAdmin (standby)
+    // No acreditar de nuevo.
 
-    // Admin paga al comerciante
-    await mover(admin.id,          -comercianteShare, 'comision',  `Pago a comercio pedido #${num}`,  pid, t);
-    await mover(comercianteUserId, +comercianteShare, 'venta',     `Venta pedido #${num}`,             pid, t);
+    // Admin distribuye al comerciante
+    await mover(admin.id,           -comercianteShare, 'comision', `Pago a comercio pedido #${num}`,  pid, t);
+    await mover(comercianteUserId, +comercianteShare, 'venta',    `Venta pedido #${num}`,             pid, t);
 
-    // Admin paga al delivery
-    await mover(admin.id,   -deliveryShare, 'comision', `Pago delivery pedido #${num}`, pid, t);
+    // Admin distribuye al delivery
+    await mover(admin.id,   -deliveryShare, 'comision', `Pago delivery pedido #${num}`,  pid, t);
     await mover(deliveryId, +deliveryShare, 'delivery', `Tarifa entrega pedido #${num}`, pid, t);
 
     await t.commit();
@@ -98,16 +141,14 @@ const distribuirPedido = async (pedido) => {
 };
 
 /**
- * Para pedidos de retiro + pago online (transferencia/MP):
- * el admin recibió el dinero del cliente vía la cuenta principal.
- * Acredita al admin el total y le paga al comerciante su parte (sin costoEnvio,
- * porque es retiro; el admin se queda con la comisión).
+ * Retiro + transferencia (PASO 2):
+ * Admin ya recibió el total vía acreditarPagoAdmin.
+ * Distribuye al comerciante su parte (sin costoEnvio porque no hay delivery).
  */
 const distribuirRetiroOnline = async (pedido) => {
   const t = await sequelize.transaction();
   try {
     const subtotal         = parseFloat(pedido.subtotal);
-    const total            = parseFloat(pedido.total);   // = subtotal (costoEnvio = 0 en retiro)
     const comisionPct      = parseFloat(pedido.comercio?.comisionPorcentaje ?? 10);
     const comision         = parseFloat((subtotal * comisionPct / 100).toFixed(2));
     const comercianteShare = parseFloat((subtotal - comision).toFixed(2));
@@ -115,20 +156,11 @@ const distribuirRetiroOnline = async (pedido) => {
     const pid              = pedido.id;
     const comercianteUserId = pedido.comercio.usuarioId;
 
-    const admin = await User.findOne({
-      where: { rol: 'admin' },
-      order: [['createdAt', 'ASC']],
-      attributes: ['id'],
-      transaction: t,
-    });
-    if (!admin) throw new Error('No hay admin configurado');
+    const admin = await getAdmin(t);
 
-    // Admin recibió el pago online
-    await mover(admin.id, +total, 'pago_recibido', `Pago retiro online pedido #${num}`, pid, t);
-
-    // Admin transfiere al comerciante su parte
+    // Admin ya tiene el total (standby), solo distribuye al comerciante
     await mover(admin.id,           -comercianteShare, 'comision', `Pago a comercio pedido #${num}`, pid, t);
-    await mover(comercianteUserId, +comercianteShare, 'venta',    `Venta pedido #${num}`,             pid, t);
+    await mover(comercianteUserId, +comercianteShare, 'venta',    `Venta pedido #${num}`,            pid, t);
 
     await t.commit();
   } catch (err) {
@@ -139,9 +171,9 @@ const distribuirRetiroOnline = async (pedido) => {
 };
 
 /**
- * Para pedidos de retiro + efectivo:
- * el comercio cobró el efectivo directamente al cliente,
- * por lo que le debe la comisión al admin.
+ * Retiro + efectivo:
+ * Comerciante cobró en mano directamente al cliente.
+ * Solo debe la comisión al admin.
  */
 const distribuirRetiroEfectivo = async (pedido) => {
   const t = await sequelize.transaction();
@@ -153,13 +185,7 @@ const distribuirRetiroEfectivo = async (pedido) => {
     const pid           = pedido.id;
     const comercianteUserId = pedido.comercio.usuarioId;
 
-    const admin = await User.findOne({
-      where: { rol: 'admin' },
-      order: [['createdAt', 'ASC']],
-      attributes: ['id'],
-      transaction: t,
-    });
-    if (!admin) throw new Error('No hay admin configurado');
+    const admin = await getAdmin(t);
 
     await mover(comercianteUserId, -comision, 'comision',      `Comisión retiro efectivo pedido #${num}`, pid, t);
     await mover(admin.id,         +comision, 'pago_recibido', `Comisión retiro efectivo pedido #${num}`, pid, t);
@@ -172,4 +198,4 @@ const distribuirRetiroEfectivo = async (pedido) => {
   }
 };
 
-module.exports = { distribuirPedido, distribuirRetiroOnline, distribuirRetiroEfectivo, mover };
+module.exports = { acreditarPagoAdmin, distribuirPedido, distribuirRetiroOnline, distribuirRetiroEfectivo, mover };

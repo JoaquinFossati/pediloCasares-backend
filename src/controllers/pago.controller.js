@@ -1,6 +1,7 @@
 const { MercadoPagoConfig, Preference, Payment } = require('mercadopago');
 const { Pedido } = require('../models');
 const { getIO } = require('../config/socketInstance');
+const { acreditarPagoAdmin } = require('../services/wallet.service');
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -111,8 +112,17 @@ const webhook = async (req, res) => {
 
     console.log(`[MP] Pedido ${pedidoId} → pagoEstado: ${nuevoEstado} (status MP: ${status})`);
 
-    // Notificar en tiempo real si el pago fue aprobado
+    // Cuando el pago es aprobado: acreditar el total al admin (standby) y notificar
     if (nuevoEstado === 'pagado') {
+      // Recargar pedido para tener pagoAcreditadoAdmin actualizado
+      const pedidoActualizado = await Pedido.findByPk(pedidoId);
+      try {
+        await acreditarPagoAdmin(pedidoActualizado); // idempotente
+        console.log(`[MP] Pago #${pedidoId} acreditado en wallet admin (standby)`);
+      } catch (walletErr) {
+        console.error('[MP] Error al acreditar pago en wallet:', walletErr.message);
+      }
+
       const io = getIO();
       if (io) {
         io.to(`user:${pedido.comercioId}`).emit('pago:confirmado', {
@@ -157,6 +167,14 @@ const confirmarManual = async (req, res) => {
     if (pedido.pagoEstado === 'pagado')     return res.status(400).json({ error: 'El pago ya fue confirmado' });
 
     await pedido.update({ pagoEstado: 'pagado' });
+
+    // Acreditar el total al admin (standby) — el dinero ya está en la cuenta bancaria
+    try {
+      await acreditarPagoAdmin(pedido); // idempotente via pagoAcreditadoAdmin flag
+    } catch (walletErr) {
+      console.error('[pago] Error al acreditar pago en wallet:', walletErr.message);
+      // No bloqueamos la respuesta: el pago ya fue confirmado; admin puede redistribuir manualmente
+    }
 
     const io = getIO();
     if (io) {

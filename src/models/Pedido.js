@@ -136,9 +136,14 @@ const Pedido = sequelize.define('Pedido', {
     type: DataTypes.STRING,
     allowNull: true,
   },
-  // Auditoría de distribución de fondos
-  // true = distribuirPedido / distribuirRetiro* corrió correctamente
-  // false = entregado pero distribución falló (admin puede reintentar)
+  // Auditoría de flujo de fondos:
+  // pagoAcreditadoAdmin = true cuando el pago online fue acreditado en la wallet del admin (standby)
+  // pagoDistribuido     = true cuando los fondos fueron repartidos a comerciante/delivery/admin
+  pagoAcreditadoAdmin: {
+    type: DataTypes.BOOLEAN,
+    defaultValue: false,
+    allowNull: false,
+  },
   pagoDistribuido: {
     type: DataTypes.BOOLEAN,
     defaultValue: false,

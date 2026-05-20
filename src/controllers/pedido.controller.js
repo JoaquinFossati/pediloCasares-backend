@@ -2,7 +2,7 @@ const { Op } = require('sequelize');
 const sequelize = require('../config/database');
 const { Pedido, DetallePedido, Producto, Comercio, User, VarianteProducto, Cupon } = require('../models');
 const { sendPush } = require('../utils/notifications');
-const { distribuirPedido, distribuirRetiroOnline, distribuirRetiroEfectivo } = require('../services/wallet.service');
+const { acreditarPagoAdmin, distribuirPedido, distribuirRetiroOnline, distribuirRetiroEfectivo } = require('../services/wallet.service');
 const { crearNotificacion } = require('../services/notificacion.service');
 
 const generarCodigo = () => String(Math.floor(1000 + Math.random() * 9000));
@@ -985,6 +985,12 @@ const redistribuir = async (req, res) => {
     if (!pedido)                   return res.status(404).json({ error: 'Pedido no encontrado' });
     if (pedido.estado !== 'entregado') return res.status(400).json({ error: 'El pedido no está entregado' });
     if (pedido.pagoDistribuido)    return res.status(409).json({ error: 'Este pedido ya fue distribuido' });
+
+    // Para transferencia: asegurarse de que el admin tenga el standby antes de distribuir
+    if (pedido.metodoPago === 'transferencia' && !pedido.pagoAcreditadoAdmin) {
+      await acreditarPagoAdmin(pedido);
+      await pedido.reload(); // refrescar el flag
+    }
 
     if (pedido.tipoEntrega === 'retiro') {
       if (pedido.metodoPago === 'efectivo') {
