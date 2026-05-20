@@ -114,6 +114,10 @@ router.get('/historial-comercio', authenticate, authorize('comerciante', 'admin'
 // Pedidos de un comercio
 router.get('/comercio/:comercioId', authenticate, authorize('comerciante', 'admin'), pedidoController.listarPedidosComercio);
 
+// Admin: pedidos entregados sin distribución de fondos (distribución fallida)
+router.get('/sin-distribuir', authenticate, authorize('admin'), pedidoController.sinDistribuir);
+router.post('/:id/redistribuir', authenticate, authorize('admin'), pedidoController.redistribuir);
+
 // CRUD principal
 router.post('/', authenticate, authorize('cliente'), crearRules, validate, pedidoController.crear);
 router.get('/:id', authenticate, pedidoController.obtener);

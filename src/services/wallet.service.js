@@ -98,6 +98,47 @@ const distribuirPedido = async (pedido) => {
 };
 
 /**
+ * Para pedidos de retiro + pago online (transferencia/MP):
+ * el admin recibió el dinero del cliente vía la cuenta principal.
+ * Acredita al admin el total y le paga al comerciante su parte (sin costoEnvio,
+ * porque es retiro; el admin se queda con la comisión).
+ */
+const distribuirRetiroOnline = async (pedido) => {
+  const t = await sequelize.transaction();
+  try {
+    const subtotal         = parseFloat(pedido.subtotal);
+    const total            = parseFloat(pedido.total);   // = subtotal (costoEnvio = 0 en retiro)
+    const comisionPct      = parseFloat(pedido.comercio?.comisionPorcentaje ?? 10);
+    const comision         = parseFloat((subtotal * comisionPct / 100).toFixed(2));
+    const comercianteShare = parseFloat((subtotal - comision).toFixed(2));
+    const num              = pedido.numeroPedido;
+    const pid              = pedido.id;
+    const comercianteUserId = pedido.comercio.usuarioId;
+
+    const admin = await User.findOne({
+      where: { rol: 'admin' },
+      order: [['createdAt', 'ASC']],
+      attributes: ['id'],
+      transaction: t,
+    });
+    if (!admin) throw new Error('No hay admin configurado');
+
+    // Admin recibió el pago online
+    await mover(admin.id, +total, 'pago_recibido', `Pago retiro online pedido #${num}`, pid, t);
+
+    // Admin transfiere al comerciante su parte
+    await mover(admin.id,           -comercianteShare, 'comision', `Pago a comercio pedido #${num}`, pid, t);
+    await mover(comercianteUserId, +comercianteShare, 'venta',    `Venta pedido #${num}`,             pid, t);
+
+    await t.commit();
+  } catch (err) {
+    await t.rollback();
+    console.error('[wallet] Error en distribución retiro online:', err.message);
+    throw err;
+  }
+};
+
+/**
  * Para pedidos de retiro + efectivo:
  * el comercio cobró el efectivo directamente al cliente,
  * por lo que le debe la comisión al admin.
@@ -131,4 +172,4 @@ const distribuirRetiroEfectivo = async (pedido) => {
   }
 };
 
-module.exports = { distribuirPedido, distribuirRetiroEfectivo, mover };
+module.exports = { distribuirPedido, distribuirRetiroOnline, distribuirRetiroEfectivo, mover };

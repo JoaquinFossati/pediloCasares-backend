@@ -136,6 +136,14 @@ const Pedido = sequelize.define('Pedido', {
     type: DataTypes.STRING,
     allowNull: true,
   },
+  // Auditoría de distribución de fondos
+  // true = distribuirPedido / distribuirRetiro* corrió correctamente
+  // false = entregado pero distribución falló (admin puede reintentar)
+  pagoDistribuido: {
+    type: DataTypes.BOOLEAN,
+    defaultValue: false,
+    allowNull: false,
+  },
 }, {
   tableName: 'pedidos',
   timestamps: true,

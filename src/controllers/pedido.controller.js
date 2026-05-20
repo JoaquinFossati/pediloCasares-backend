@@ -2,7 +2,7 @@ const { Op } = require('sequelize');
 const sequelize = require('../config/database');
 const { Pedido, DetallePedido, Producto, Comercio, User, VarianteProducto, Cupon } = require('../models');
 const { sendPush } = require('../utils/notifications');
-const { distribuirPedido, distribuirRetiroEfectivo } = require('../services/wallet.service');
+const { distribuirPedido, distribuirRetiroOnline, distribuirRetiroEfectivo } = require('../services/wallet.service');
 const { crearNotificacion } = require('../services/notificacion.service');
 
 const generarCodigo = () => String(Math.floor(1000 + Math.random() * 9000));
@@ -405,25 +405,45 @@ const cambiarEstado = async (req, res) => {
     await pedido.update(updates, { transaction: t });
     await t.commit();
 
-    // Comisión retiro en efectivo: el comercio le debe la comisión al admin
-    if (estado === 'entregado' && pedido.tipoEntrega === 'retiro' && pedido.metodoPago === 'efectivo') {
+    // Distribución de fondos en retiros (sin delivery)
+    if (estado === 'entregado' && pedido.tipoEntrega === 'retiro') {
       const pedidoConComercio = await Pedido.findByPk(pedido.id, {
         include: [{ model: Comercio, as: 'comercio', attributes: ['id', 'usuarioId', 'comisionPorcentaje'] }],
       });
-      try {
-        await distribuirRetiroEfectivo(pedidoConComercio);
-        // Notificar comisión al comerciante
-        const comisionPct = parseFloat(pedidoConComercio.comercio?.comisionPorcentaje ?? 10);
-        const comision    = parseFloat((parseFloat(pedido.subtotal) * comisionPct / 100).toFixed(2));
-        crearNotificacion(pedidoConComercio.comercio.usuarioId, {
-          tipo:    'wallet',
-          emoji:   '💸',
-          titulo:  'Comisión descontada',
-          mensaje: `-$${comision.toFixed(2)} por pedido #${pedido.numeroPedido} (retiro efectivo)`,
-          data:    { screen: 'Billetera' },
-        }).catch(console.error);
-      } catch (walletErr) {
-        console.error('[wallet] Fallo en distribución retiro efectivo:', walletErr.message);
+      const comisionPct = parseFloat(pedidoConComercio.comercio?.comisionPorcentaje ?? 10);
+      const comision    = parseFloat((parseFloat(pedido.subtotal) * comisionPct / 100).toFixed(2));
+      const comercianteNet = parseFloat((parseFloat(pedido.subtotal) - comision).toFixed(2));
+
+      if (pedido.metodoPago === 'efectivo') {
+        // Comerciante cobró en mano → solo debe la comisión al admin
+        try {
+          await distribuirRetiroEfectivo(pedidoConComercio);
+          await pedido.update({ pagoDistribuido: true });
+          crearNotificacion(pedidoConComercio.comercio.usuarioId, {
+            tipo:    'wallet',
+            emoji:   '💸',
+            titulo:  'Comisión descontada',
+            mensaje: `-$${comision.toFixed(2)} por pedido #${pedido.numeroPedido} (retiro efectivo)`,
+            data:    { screen: 'Billetera' },
+          }).catch(console.error);
+        } catch (walletErr) {
+          console.error('[wallet] Fallo en distribución retiro efectivo:', walletErr.message);
+        }
+      } else {
+        // Transferencia/online → admin recibió el pago, distribuye al comerciante
+        try {
+          await distribuirRetiroOnline(pedidoConComercio);
+          await pedido.update({ pagoDistribuido: true });
+          crearNotificacion(pedidoConComercio.comercio.usuarioId, {
+            tipo:    'wallet',
+            emoji:   '💰',
+            titulo:  'Pago acreditado',
+            mensaje: `+$${comercianteNet.toFixed(2)} por pedido #${pedido.numeroPedido} (retiro online)`,
+            data:    { screen: 'Billetera' },
+          }).catch(console.error);
+        } catch (walletErr) {
+          console.error('[wallet] Fallo en distribución retiro online:', walletErr.message);
+        }
       }
     }
 
@@ -602,14 +622,24 @@ const confirmarEntrega = async (req, res) => {
       return res.status(400).json({ error: 'Código incorrecto' });
     }
 
+    // Para pedidos de transferencia, el pago debe estar confirmado antes de entregar
+    if (pedido.metodoPago === 'transferencia' && pedido.pagoEstado !== 'pagado') {
+      return res.status(400).json({
+        error: 'El pago aún no fue confirmado. El comerciante o admin debe confirmar la transferencia antes de entregar.',
+      });
+    }
+
     await pedido.update({ estado: 'entregado', horaEntregaReal: new Date() });
 
     // Distribuir fondos en billeteras
+    let distribucionOk = false;
     try {
       await distribuirPedido(pedido);
+      distribucionOk = true;
     } catch (walletErr) {
       console.error('[wallet] Fallo en distribución (no revierte entrega):', walletErr.message);
     }
+    await pedido.update({ pagoDistribuido: distribucionOk });
 
     const io = req.app.get('io');
     if (io) {
@@ -926,6 +956,54 @@ const editarItems = async (req, res) => {
   }
 };
 
+// GET /pedidos/sin-distribuir  (solo admin)
+// Retorna pedidos entregados con distribución fallida para que el admin los reintente
+const sinDistribuir = async (req, res) => {
+  try {
+    const pedidos = await Pedido.findAll({
+      where: { estado: 'entregado', pagoDistribuido: false },
+      include: [
+        { model: Comercio, as: 'comercio', attributes: ['id', 'nombre', 'usuarioId', 'comisionPorcentaje'] },
+      ],
+      order: [['updatedAt', 'DESC']],
+      limit: 50,
+    });
+    res.json(pedidos);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Error al listar pedidos sin distribuir' });
+  }
+};
+
+// POST /pedidos/:id/redistribuir  (solo admin)
+// Reintenta la distribución de un pedido entregado que falló
+const redistribuir = async (req, res) => {
+  try {
+    const pedido = await Pedido.findByPk(req.params.id, {
+      include: [{ model: Comercio, as: 'comercio', attributes: ['id', 'nombre', 'usuarioId', 'comisionPorcentaje'] }],
+    });
+    if (!pedido)                   return res.status(404).json({ error: 'Pedido no encontrado' });
+    if (pedido.estado !== 'entregado') return res.status(400).json({ error: 'El pedido no está entregado' });
+    if (pedido.pagoDistribuido)    return res.status(409).json({ error: 'Este pedido ya fue distribuido' });
+
+    if (pedido.tipoEntrega === 'retiro') {
+      if (pedido.metodoPago === 'efectivo') {
+        await distribuirRetiroEfectivo(pedido);
+      } else {
+        await distribuirRetiroOnline(pedido);
+      }
+    } else {
+      await distribuirPedido(pedido);
+    }
+
+    await pedido.update({ pagoDistribuido: true });
+    res.json({ ok: true, mensaje: `Distribución del pedido #${pedido.numeroPedido} completada` });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: err.message || 'Error al redistribuir' });
+  }
+};
+
 module.exports = {
   crear,
   obtener,
@@ -943,4 +1021,6 @@ module.exports = {
   alertarLlegada,
   pedidosDisponibles,
   editarItems,
+  sinDistribuir,
+  redistribuir,
 };
