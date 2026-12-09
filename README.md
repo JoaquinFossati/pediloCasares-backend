@@ -93,6 +93,18 @@ La migración baseline (`src/migrations/20260428000000-baseline.js`) crea las
 tablas faltantes usando los modelos. En una base existente no altera columnas:
 solo registra la migración como aplicada.
 
+#### Base local desactualizada (solo desarrollo)
+
+Si tu base local ya existía y ves errores como
+`no existe la columna Pedido.cuponId`, reconciliá el esquema local una vez:
+
+```bash
+npm run db:sync:dev
+```
+
+Este comando usa `sync({ alter: true })` **únicamente en desarrollo** y se
+bloquea si `NODE_ENV=production`. En producción siempre usá migraciones.
+
 ### Seeder (solo desarrollo)
 
 ```bash
