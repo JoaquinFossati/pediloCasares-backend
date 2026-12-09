@@ -18,8 +18,9 @@ async function cancelarVencidos(io) {
       await pedido.update({ estado: 'cancelado' });
 
       if (io) {
-        io.to(`pedido:${pedido.id}`).emit('pedido:estado', { estado: 'cancelado' });
-        io.to(`user:${pedido.clienteId}`).emit('pedido:estado', { estado: 'cancelado' });
+        const payload = { pedidoId: pedido.id, numeroPedido: pedido.numeroPedido, estado: 'cancelado' };
+        io.to(`pedido:${pedido.id}`).emit('pedido:estado-actualizado', payload);
+        io.to(`user:${pedido.clienteId}`).emit('pedido:estado-actualizado', payload);
       }
 
       sendPush(

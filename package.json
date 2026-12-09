@@ -5,10 +5,13 @@
   "main": "src/app.js",
   "scripts": {
     "start": "node src/app.js",
+    "start:migrate": "npm run db:migrate && node src/app.js",
     "dev": "nodemon src/app.js",
     "db:migrate": "sequelize-cli db:migrate",
     "db:migrate:undo": "sequelize-cli db:migrate:undo",
+    "db:migrate:status": "sequelize-cli db:migrate:status",
     "db:seed": "node src/seeders/seed.js",
+    "admin:password": "node src/scripts/setAdminPassword.js",
     "test": "jest"
   },
   "keywords": [],
@@ -39,10 +42,17 @@
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
+    "jest": "^30.5.2",
     "nodemon": "^3.1.14",
     "sequelize-cli": "^6.6.5",
     "socket.io-client": "^4.8.3",
     "swagger-jsdoc": "^6.2.8",
     "swagger-ui-express": "^5.0.1"
+  },
+  "jest": {
+    "testEnvironment": "node",
+    "testMatch": [
+      "**/tests/**/*.test.js"
+    ]
   }
 }

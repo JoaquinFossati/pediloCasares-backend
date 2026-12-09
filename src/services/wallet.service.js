@@ -1,5 +1,6 @@
 const sequelize = require('../config/database');
 const { User, MovimientoWallet } = require('../models');
+const { calcularDistribucion, calcularComision } = require('../utils/money');
 
 /**
  * Registra un movimiento en la wallet de un usuario.
@@ -102,12 +103,13 @@ const distribuirPedido = async (pedido) => {
   const t = await sequelize.transaction();
   try {
     const subtotal         = parseFloat(pedido.subtotal);
-    const costoEnvio       = parseFloat(pedido.costoEnvio);
     const total            = parseFloat(pedido.total);
     const comisionPct      = parseFloat(pedido.comercio?.comisionPorcentaje ?? 10);
-    const comision         = parseFloat((subtotal * comisionPct / 100).toFixed(2));
-    const comercianteShare = parseFloat((subtotal - comision).toFixed(2));
-    const deliveryShare    = costoEnvio;
+    const { comision, comercianteShare, deliveryShare } = calcularDistribucion({
+      subtotal,
+      costoEnvio: pedido.costoEnvio,
+      comisionPorcentaje: comisionPct,
+    });
     const num              = pedido.numeroPedido;
     const pid              = pedido.id;
     const deliveryId       = pedido.deliveryId;
@@ -150,8 +152,7 @@ const distribuirRetiroOnline = async (pedido) => {
   try {
     const subtotal         = parseFloat(pedido.subtotal);
     const comisionPct      = parseFloat(pedido.comercio?.comisionPorcentaje ?? 10);
-    const comision         = parseFloat((subtotal * comisionPct / 100).toFixed(2));
-    const comercianteShare = parseFloat((subtotal - comision).toFixed(2));
+    const { comercianteShare } = calcularComision(subtotal, comisionPct);
     const num              = pedido.numeroPedido;
     const pid              = pedido.id;
     const comercianteUserId = pedido.comercio.usuarioId;
@@ -180,7 +181,7 @@ const distribuirRetiroEfectivo = async (pedido) => {
   try {
     const subtotal      = parseFloat(pedido.subtotal);
     const comisionPct   = parseFloat(pedido.comercio?.comisionPorcentaje ?? 10);
-    const comision      = parseFloat((subtotal * comisionPct / 100).toFixed(2));
+    const { comision }  = calcularComision(subtotal, comisionPct);
     const num           = pedido.numeroPedido;
     const pid           = pedido.id;
     const comercianteUserId = pedido.comercio.usuarioId;

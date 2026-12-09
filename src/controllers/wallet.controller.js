@@ -144,35 +144,6 @@ const retirar = async (req, res) => {
   }
 };
 
-// POST /wallet/deposito  (solo delivery)
-// Body: { monto }
-const depositar = async (req, res) => {
-  const t = await sequelize.transaction();
-  try {
-    const monto = parseFloat(req.body.monto);
-    if (!monto || monto <= 0) {
-      await t.rollback();
-      return res.status(400).json({ error: 'El monto debe ser mayor a $0' });
-    }
-
-    const saldoNuevo = await mover(
-      req.user.id,
-      monto,
-      'deposito',
-      `Carga de saldo: $${monto.toLocaleString('es-AR')}`,
-      null,
-      t
-    );
-
-    await t.commit();
-    res.json({ saldoNuevo, mensaje: `Se acreditaron $${monto.toLocaleString('es-AR')} a tu billetera` });
-  } catch (err) {
-    await t.rollback();
-    console.error(err);
-    res.status(500).json({ error: 'Error al cargar saldo' });
-  }
-};
-
 // ── Alias ─────────────────────────────────────────────────────────────────────
 
 // PATCH /wallet/alias
@@ -326,7 +297,6 @@ module.exports = {
   miBilletera,
   resumenAdmin,
   ajuste,
-  depositar,
   retirar,
   configurarAlias,
   listarSocios,

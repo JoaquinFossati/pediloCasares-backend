@@ -10,6 +10,9 @@ router.post('/mp/webhook', pagoController.webhook);
 // Back URL tras el pago en browser (sin auth, informativo)
 router.get('/mp/back', pagoController.back);
 
+// Datos bancarios para transferencias (salen del entorno del backend)
+router.get('/info-cuenta', authenticate, pagoController.infoCuenta);
+
 // Cliente: crear preferencia de pago MP para un pedido suyo
 router.post('/mp/preferencia', authenticate, authorize('cliente'), pagoController.crearPreferencia);
 

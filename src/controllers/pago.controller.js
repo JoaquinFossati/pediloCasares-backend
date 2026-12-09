@@ -2,6 +2,7 @@ const { MercadoPagoConfig, Preference, Payment } = require('mercadopago');
 const { Pedido } = require('../models');
 const { getIO } = require('../config/socketInstance');
 const { acreditarPagoAdmin } = require('../services/wallet.service');
+const { validarFirmaMP } = require('../utils/mercadoPago');
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -37,7 +38,7 @@ const crearPreferencia = async (req, res) => {
       body: {
         items: [{
           id:          pedido.id,
-          title:       `Pedido #${pedido.numeroPedido} - PediloCasares`,
+          title:       `Pedido #${pedido.numeroPedido} - Pintó`,
           quantity:    1,
           unit_price:  parseFloat(pedido.total),
           currency_id: 'ARS',
@@ -77,6 +78,30 @@ const crearPreferencia = async (req, res) => {
 // ── POST /pagos/mp/webhook ─────────────────────────────────────────────────
 // Recibe notificaciones IPN/Webhook de MercadoPago (sin autenticación)
 const webhook = async (req, res) => {
+  // MercadoPago puede mandar el id en el body o en el query string.
+  const dataId = req.query['data.id'] ?? req.body?.data?.id;
+  const firmaValida = validarFirmaMP({
+    xSignature: req.headers['x-signature'],
+    xRequestId: req.headers['x-request-id'],
+    dataId,
+    secret:     process.env.MP_WEBHOOK_SECRET,
+  });
+
+  if (firmaValida === false) {
+    console.warn('[MP] Webhook rechazado: firma inválida');
+    return res.status(401).json({ error: 'Firma inválida' });
+  }
+
+  if (firmaValida === null) {
+    // Sin secret configurado no se puede validar. En producción se rechaza para
+    // no aceptar pagos falsos; en desarrollo se permite para poder probar.
+    if (process.env.NODE_ENV === 'production') {
+      console.error('[MP] MP_WEBHOOK_SECRET no configurado: webhook rechazado en producción');
+      return res.status(503).json({ error: 'Webhook no configurado' });
+    }
+    console.warn('[MP] MP_WEBHOOK_SECRET no configurado: validación de firma omitida en desarrollo');
+  }
+
   // Respondemos 200 INMEDIATAMENTE para que MP no reintente
   res.sendStatus(200);
 
@@ -143,6 +168,18 @@ const back = (req, res) => {
   res.json({ ok: true, message: 'Volvé a la app para ver el estado de tu pedido.' });
 };
 
+// ── GET /pagos/info-cuenta ───────────────────────────────────────────────────
+// Datos bancarios para transferencias manuales. Salen del entorno del backend,
+// nunca del bundle de la app.
+const infoCuenta = (req, res) => {
+  res.json({
+    alias:   process.env.CUENTA_ALIAS   || null,
+    cbu:     process.env.CUENTA_CBU     || null,
+    titular: process.env.CUENTA_TITULAR || null,
+    banco:   process.env.CUENTA_BANCO   || null,
+  });
+};
+
 // ── PATCH /pagos/:pedidoId/confirmar ─────────────────────────────────────
 // Comerciante o admin confirma un pago manual (transferencia bancaria)
 const confirmarManual = async (req, res) => {
@@ -205,4 +242,4 @@ const rechazarManual = async (req, res) => {
   }
 };
 
-module.exports = { crearPreferencia, webhook, back, confirmarManual, rechazarManual };
+module.exports = { crearPreferencia, webhook, back, infoCuenta, confirmarManual, rechazarManual };

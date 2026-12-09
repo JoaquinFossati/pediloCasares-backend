@@ -588,8 +588,9 @@ const confirmarRetiro = async (req, res) => {
 
     const io = req.app.get('io');
     if (io) {
-      io.to(`pedido:${pedido.id}`).emit('pedido:estado', { estado: 'en_entrega' });
-      io.to(`user:${pedido.clienteId}`).emit('pedido:estado', { estado: 'en_entrega' });
+      const payload = { pedidoId: pedido.id, numeroPedido: pedido.numeroPedido, estado: 'en_entrega' };
+      io.to(`pedido:${pedido.id}`).emit('pedido:estado-actualizado', payload);
+      io.to(`user:${pedido.clienteId}`).emit('pedido:estado-actualizado', payload);
     }
 
     const cliente = await User.findByPk(pedido.clienteId, { attributes: ['fcmToken'] });
@@ -643,8 +644,9 @@ const confirmarEntrega = async (req, res) => {
 
     const io = req.app.get('io');
     if (io) {
-      io.to(`pedido:${pedido.id}`).emit('pedido:estado', { estado: 'entregado' });
-      io.to(`user:${pedido.clienteId}`).emit('pedido:estado', { estado: 'entregado' });
+      const payload = { pedidoId: pedido.id, numeroPedido: pedido.numeroPedido, estado: 'entregado' };
+      io.to(`pedido:${pedido.id}`).emit('pedido:estado-actualizado', payload);
+      io.to(`user:${pedido.clienteId}`).emit('pedido:estado-actualizado', payload);
     }
 
     const cliente = await User.findByPk(pedido.clienteId, { attributes: ['fcmToken'] });

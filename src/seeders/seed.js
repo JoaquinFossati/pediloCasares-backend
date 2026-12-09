@@ -3,26 +3,66 @@ const bcrypt = require('bcryptjs');
 const sequelize = require('../config/database');
 const { User, Comercio, Categoria, Producto } = require('../models');
 
+const isProd = process.env.NODE_ENV === 'production';
+const allowSeed = process.env.ALLOW_SEED === 'true';
+const adminEmail = process.env.SEED_ADMIN_EMAIL || 'admin@deliverycs.com';
+const adminPassword = process.env.SEED_ADMIN_PASSWORD || (isProd ? null : 'admin123');
+const userPassword = process.env.SEED_USER_PASSWORD || (isProd ? null : '123456');
+
 const hash = (p) => bcrypt.hash(p, 10);
 
+const validarConfig = () => {
+  if (isProd && !allowSeed) {
+    console.error('Seeder bloqueado en producción. Si realmente querés borrar y recrear la base, ejecutá con ALLOW_SEED=true.');
+    process.exit(1);
+  }
+
+  if (!adminPassword || !userPassword) {
+    console.error('Faltan SEED_ADMIN_PASSWORD y/o SEED_USER_PASSWORD. Definilas en el entorno antes de ejecutar el seeder.');
+    process.exit(1);
+  }
+
+  if (isProd) {
+    if (adminPassword.length < 12 || userPassword.length < 8) {
+      console.error('En producción SEED_ADMIN_PASSWORD debe tener al menos 12 caracteres y SEED_USER_PASSWORD al menos 8.');
+      process.exit(1);
+    }
+    if (adminPassword === 'admin123' || userPassword === '123456') {
+      console.error('No se permite usar las contraseñas de desarrollo en producción.');
+      process.exit(1);
+    }
+  }
+};
+
+const TRUNCATE_TABLES = [
+  'mensajes', 'notificaciones', 'movimientos_wallet', 'detalles_pedido',
+  'variantes_producto', 'pedidos', 'transacciones', 'productos',
+  'cupones', 'categorias', 'comercios', 'direcciones', 'admin_socios', 'users',
+].join(', ');
+
+const truncarTodo = () =>
+  sequelize.query(`TRUNCATE TABLE ${TRUNCATE_TABLES} RESTART IDENTITY CASCADE`);
+
 const seed = async () => {
+  validarConfig();
+
   await sequelize.authenticate();
-  await sequelize.sync({ alter: true });
+  await sequelize.sync();
 
   console.log('Limpiando datos anteriores...');
-  await sequelize.query('TRUNCATE TABLE mensajes, detalles_pedido, pedidos, transacciones, productos, categorias, comercios, direcciones, users RESTART IDENTITY CASCADE');
+  await truncarTodo();
 
   console.log('Hasheando contraseñas...');
-  const [passAdmin, passUser] = await Promise.all([hash('admin123'), hash('123456')]);
+  const [passAdmin, passUser] = await Promise.all([hash(adminPassword), hash(userPassword)]);
 
   // ─── Primer bulkCreate (sin hooks) para generar IDs ──────────────────────────
   await User.bulkCreate([{ email: 'tmp@tmp.com', password: passAdmin, nombre: 'tmp', telefono: '0000000000', rol: 'admin' }], { hooks: false });
-  await sequelize.query('TRUNCATE TABLE mensajes, detalles_pedido, pedidos, transacciones, productos, categorias, comercios, direcciones, users RESTART IDENTITY CASCADE');
+  await truncarTodo();
 
   console.log('Creando usuarios...');
   const usersData = [
     // Admin
-    { email: 'admin@deliverycs.com',       password: passAdmin, nombre: 'Admin Principal',         telefono: '2390000001', rol: 'admin' },
+    { email: adminEmail,                   password: passAdmin, nombre: 'Admin Principal',         telefono: '2390000001', rol: 'admin' },
     // Comerciantes
     { email: 'pizzamaster@deliverycs.com',  password: passUser,  nombre: 'Roberto Silva',           telefono: '2390111001', rol: 'comerciante' },
     { email: 'burger@deliverycs.com',       password: passUser,  nombre: 'Maria Gonzalez',          telefono: '2390111002', rol: 'comerciante' },
@@ -466,30 +506,9 @@ const seed = async () => {
 
   console.log('\n=== SEED COMPLETADO ===');
   console.log('Usuarios:');
-  console.log('  admin@deliverycs.com         / admin123  (admin)');
-  console.log('  pizzamaster@deliverycs.com   / 123456    (comerciante)');
-  console.log('  burger@deliverycs.com        / 123456    (comerciante)');
-  console.log('  farmacia@deliverycs.com      / 123456    (comerciante)');
-  console.log('  empanadas@deliverycs.com     / 123456    (comerciante)');
-  console.log('  sushi@deliverycs.com         / 123456    (comerciante)');
-  console.log('  parrilla@deliverycs.com      / 123456    (comerciante)');
-  console.log('  polloexpress@deliverycs.com  / 123456    (comerciante)');
-  console.log('  licorera@deliverycs.com      / 123456    (comerciante)');
-  console.log('  cerveceria@deliverycs.com    / 123456    (comerciante)');
-  console.log('  farmaciasm@deliverycs.com    / 123456    (comerciante)');
-  console.log('  superdia@deliverycs.com      / 123456    (comerciante)');
-  console.log('  almacen@deliverycs.com       / 123456    (comerciante)');
-  console.log('  ferreteria@deliverycs.com    / 123456    (comerciante)');
-  console.log('  heladeria@deliverycs.com     / 123456    (comerciante)');
-  console.log('  libreria@deliverycs.com      / 123456    (comerciante)');
-  console.log('  carlos.del@deliverycs.com    / 123456    (delivery)');
-  console.log('  lucia.del@deliverycs.com     / 123456    (delivery)');
-  console.log('  martin.del@deliverycs.com    / 123456    (delivery)');
-  console.log('  juan@deliverycs.com          / 123456    (cliente)');
-  console.log('  ana@deliverycs.com           / 123456    (cliente)');
-  console.log('  pedro@deliverycs.com         / 123456    (cliente)');
-  console.log('  sofia@deliverycs.com         / 123456    (cliente)');
-  console.log('  diego@deliverycs.com         / 123456    (cliente)');
+  console.log(`  ${adminEmail} (admin) — contraseña definida en SEED_ADMIN_PASSWORD`);
+  console.log('  Comerciantes, delivery y clientes — contraseña definida en SEED_USER_PASSWORD');
+  console.log('  (Las contraseñas no se imprimen por seguridad)');
   console.log('\nComercios (15 total):');
   console.log('  Comida (6):       Pizza Master, Burger House, Empanadas, Sushi, Parrilla, Pollo Express');
   console.log('  Bebidas (2):      La Licorera, Cervecería Artesanal CC');

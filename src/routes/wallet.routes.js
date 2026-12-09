@@ -5,7 +5,8 @@ const walletController = require('../controllers/wallet.controller');
 
 router.get('/mi-billetera',  authenticate, authorize('admin', 'comerciante', 'delivery'), walletController.miBilletera);
 router.post('/retiro',       authenticate, authorize('admin', 'comerciante', 'delivery'), walletController.retirar);
-router.post('/deposito',     authenticate, authorize('delivery'), walletController.depositar);
+// Los depósitos los registra únicamente el admin desde /wallet/admin/ajuste.
+// No existe auto-acreditación para delivery: el saldo debe respaldarse con dinero real.
 router.patch('/alias',       authenticate, authorize('admin', 'comerciante', 'delivery'), walletController.configurarAlias);
 
 router.get('/admin/resumen',       authenticate, authorize('admin'), walletController.resumenAdmin);

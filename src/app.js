@@ -16,6 +16,7 @@ const { iniciarSocket } = require('./socket');
 const { setIO } = require('./config/socketInstance');
 const { iniciarJob: iniciarCancelacion } = require('./jobs/cancelarPedidosVencidos');
 const { iniciarJob: iniciarEncargues }   = require('./jobs/activarEncargues');
+const { iniciarJob: iniciarHorarios }    = require('./jobs/actualizarEstadoComercios');
 
 const app = express();
 const server = http.createServer(app);
@@ -38,6 +39,10 @@ const limiter = rateLimit({
   windowMs: 60 * 1000,
   max: 100,
   message: { error: 'Demasiadas solicitudes. Intentá de nuevo en un minuto.' },
+  // MercadoPago reintenta sus webhooks y no debe consumir el límite de usuarios.
+  skip: (req) =>
+    req.originalUrl.startsWith('/api/pagos/mp/webhook') ||
+    req.path === '/health',
 });
 app.use(limiter);
 
@@ -79,10 +84,18 @@ sequelize
   .authenticate()
   .then(() => {
     console.log('Conexión a PostgreSQL exitosa.');
-    return sequelize.sync({ alter: true });
+
+    // En producción el esquema se gestiona con migraciones (npm run db:migrate).
+    // En desarrollo creamos tablas faltantes, pero nunca usamos alter:true.
+    if (process.env.NODE_ENV !== 'production') {
+      console.log('Sincronizando tablas en desarrollo (sin alter)...');
+      return sequelize.sync();
+    }
+
+    console.log('Producción: ejecutá npm run db:migrate para aplicar migraciones.');
   })
   .then(() => {
-    console.log('Tablas sincronizadas.');
+    console.log('Base de datos lista.');
     const io = iniciarSocket(server);
     app.set('io', io); // disponible en controllers vía req.app.get('io')
     setIO(io);         // disponible en servicios vía getIO()
@@ -91,6 +104,7 @@ sequelize
       console.log(`Socket.io activo en ws://localhost:${PORT}`);
       iniciarCancelacion(io);
       iniciarEncargues(io);
+      iniciarHorarios(io);
     });
   })
   .catch((err) => {

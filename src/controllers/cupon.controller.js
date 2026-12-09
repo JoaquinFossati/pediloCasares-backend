@@ -1,4 +1,5 @@
 const { Cupon, Comercio } = require('../models');
+const { calcularDescuentoCupon } = require('../utils/money');
 
 /* ── Comerciante: listar sus cupones ─────────────────────────────── */
 const listar = async (req, res) => {
@@ -108,12 +109,11 @@ const validar = async (req, res) => {
       });
     }
 
-    let descuento = 0;
-    if (cupon.tipo === 'porcentaje') {
-      descuento = Math.round(sub * parseFloat(cupon.valor) / 100 * 100) / 100;
-    } else {
-      descuento = Math.min(parseFloat(cupon.valor), sub);
-    }
+    const descuento = calcularDescuentoCupon({
+      tipo:     cupon.tipo,
+      valor:    cupon.valor,
+      subtotal: sub,
+    });
 
     res.json({
       cuponId:     cupon.id,
