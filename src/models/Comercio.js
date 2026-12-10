@@ -74,7 +74,7 @@ const Comercio = sequelize.define('Comercio', {
   },
   comisionPorcentaje: {
     type: DataTypes.FLOAT,
-    defaultValue: 20,
+    defaultValue: 2,
   },
   zonaCobertura: {
     type: DataTypes.INTEGER,

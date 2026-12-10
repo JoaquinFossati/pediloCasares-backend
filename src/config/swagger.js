@@ -74,6 +74,7 @@ const options = {
             subtotal:        { type: 'number' },
             costoEnvio:      { type: 'number' },
             total:           { type: 'number' },
+            comision:        { type: 'number' },
             metodoPago:      { type: 'string', enum: ['efectivo', 'transferencia'] },
             direccionEntrega: { type: 'string' },
           },

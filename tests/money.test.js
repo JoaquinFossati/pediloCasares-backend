@@ -2,6 +2,7 @@ const {
   round2,
   calcularComision,
   calcularDistribucion,
+  calcularTotalPedido,
   calcularDescuentoCupon,
 } = require('../src/utils/money');
 
@@ -14,43 +15,65 @@ describe('round2', () => {
 });
 
 describe('calcularComision', () => {
-  test('aplica el porcentaje sobre el subtotal', () => {
-    expect(calcularComision(1000, 10)).toEqual({ comision: 100, comercianteShare: 900 });
+  test('calcula el porcentaje sobre el subtotal', () => {
+    expect(calcularComision(1000, 10)).toBe(100);
+    expect(calcularComision(1000, 2)).toBe(20);
+    expect(calcularComision(1000, 5)).toBe(50);
   });
 
-  test('usa 10% por defecto cuando no hay porcentaje', () => {
-    expect(calcularComision(1000, undefined)).toEqual({ comision: 100, comercianteShare: 900 });
+  test('usa 2% por defecto cuando no hay porcentaje', () => {
+    expect(calcularComision(1000, undefined)).toBe(20);
   });
 
   test('redondea montos con centavos', () => {
-    const { comision, comercianteShare } = calcularComision(1234.56, 7.5);
-    expect(comision).toBe(92.59);
-    expect(comercianteShare).toBe(1141.97);
-    expect(comision + comercianteShare).toBe(1234.56);
-  });
-
-  test('no pierde ni crea centavos: comisión + share = subtotal', () => {
-    for (const subtotal of [99.99, 333.33, 1000.01, 7.77]) {
-      const { comision, comercianteShare } = calcularComision(subtotal, 13.37);
-      expect(round2(comision + comercianteShare)).toBe(round2(subtotal));
-    }
+    expect(calcularComision(1234.56, 7.5)).toBe(92.59);
   });
 
   test('soporta porcentaje 0', () => {
-    expect(calcularComision(500, 0)).toEqual({ comision: 0, comercianteShare: 500 });
+    expect(calcularComision(500, 0)).toBe(0);
   });
 });
 
 describe('calcularDistribucion', () => {
-  test('reparte subtotal y costo de envío correctamente', () => {
+  test('el comercio cobra el subtotal completo y el delivery el envío', () => {
     expect(
-      calcularDistribucion({ subtotal: 1000, costoEnvio: 300, comisionPorcentaje: 10 })
-    ).toEqual({ comision: 100, comercianteShare: 900, deliveryShare: 300 });
+      calcularDistribucion({ subtotal: 1000, costoEnvio: 300, comision: 20 })
+    ).toEqual({ comision: 20, comercianteShare: 1000, deliveryShare: 300 });
   });
 
   test('sin costo de envío el delivery share es 0', () => {
-    const { deliveryShare } = calcularDistribucion({ subtotal: 500, costoEnvio: 0, comisionPorcentaje: 15 });
+    const { deliveryShare } = calcularDistribucion({ subtotal: 500, costoEnvio: 0, comision: 10 });
     expect(deliveryShare).toBe(0);
+  });
+
+  test('la suma repartida + comisión equivale al total del cliente', () => {
+    const subtotal = 1000;
+    const costoEnvio = 300;
+    const comision = 20;
+    const total = calcularTotalPedido({ subtotal, costoEnvio, descuento: 0, comision });
+    const { comercianteShare, deliveryShare } = calcularDistribucion({ subtotal, costoEnvio, comision });
+
+    expect(round2(comercianteShare + deliveryShare + comision)).toBe(total);
+  });
+});
+
+describe('calcularTotalPedido', () => {
+  test('suma la comisión que paga el cliente además del pedido y el envío', () => {
+    expect(
+      calcularTotalPedido({ subtotal: 1000, costoEnvio: 300, descuento: 0, comision: 20 })
+    ).toBe(1320);
+  });
+
+  test('aplica el descuento del cupón', () => {
+    expect(
+      calcularTotalPedido({ subtotal: 1000, costoEnvio: 300, descuento: 100, comision: 20 })
+    ).toBe(1220);
+  });
+
+  test('redondea a 2 decimales', () => {
+    expect(
+      calcularTotalPedido({ subtotal: 99.99, costoEnvio: 0, descuento: 0, comision: 2 })
+    ).toBe(101.99);
   });
 });
 

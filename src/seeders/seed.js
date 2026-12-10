@@ -108,7 +108,7 @@ const seed = async () => {
       direccion: 'Av San Martín 450', latitud: -35.619, longitud: -61.365,
       telefono: '2390333444', usuarioId: pizza.id, estado: 'abierto', tipo: 'Comida',
       rating: 4.8, numCalificaciones: 45, costoEnvio: 250,
-      horarioApertura: '11:00', horarioCierre: '23:00', comisionPorcentaje: 20, zonaCobertura: 5000,
+      horarioApertura: '11:00', horarioCierre: '23:00', comisionPorcentaje: 2, zonaCobertura: 5000,
       colorFondo: '#7F1D1D', colorTexto: '#FFFFFF', colorAccento: '#FB923C', // Fuego
     },
     {
@@ -117,7 +117,7 @@ const seed = async () => {
       direccion: 'Calle 25 de Mayo 820', latitud: -35.621, longitud: -61.368,
       telefono: '2390444555', usuarioId: burger.id, estado: 'abierto', tipo: 'Comida',
       rating: 4.6, numCalificaciones: 28, costoEnvio: 300,
-      horarioApertura: '12:00', horarioCierre: '00:00', comisionPorcentaje: 20, zonaCobertura: 5000,
+      horarioApertura: '12:00', horarioCierre: '00:00', comisionPorcentaje: 2, zonaCobertura: 5000,
       colorFondo: '#1A1F36', colorTexto: '#FFFFFF', colorAccento: '#7C83FD', // Noche
     },
     {
@@ -126,7 +126,7 @@ const seed = async () => {
       direccion: 'Hipólito Yrigoyen 215', latitud: -35.618, longitud: -61.370,
       telefono: '2390112233', usuarioId: empanadas.id, estado: 'abierto', tipo: 'Comida',
       rating: 4.7, numCalificaciones: 62, costoEnvio: 200,
-      horarioApertura: '11:00', horarioCierre: '22:00', comisionPorcentaje: 20, zonaCobertura: 5000,
+      horarioApertura: '11:00', horarioCierre: '22:00', comisionPorcentaje: 2, zonaCobertura: 5000,
       colorFondo: '#78350F', colorTexto: '#FFFFFF', colorAccento: '#FCD34D', // Dorado
     },
     {
@@ -135,7 +135,7 @@ const seed = async () => {
       direccion: 'Rivadavia 640', latitud: -35.622, longitud: -61.363,
       telefono: '2390223344', usuarioId: sushi.id, estado: 'abierto', tipo: 'Comida',
       rating: 4.5, numCalificaciones: 19, costoEnvio: 400,
-      horarioApertura: '19:00', horarioCierre: '23:30', comisionPorcentaje: 20, zonaCobertura: 5000,
+      horarioApertura: '19:00', horarioCierre: '23:30', comisionPorcentaje: 2, zonaCobertura: 5000,
       colorFondo: '#0C0A09', colorTexto: '#FAFAF9', colorAccento: '#EF4444', // Japón
     },
     {
@@ -144,7 +144,7 @@ const seed = async () => {
       direccion: 'Mitre 380', latitud: -35.616, longitud: -61.366,
       telefono: '2390334455', usuarioId: parrilla.id, estado: 'abierto', tipo: 'Comida',
       rating: 4.9, numCalificaciones: 81, costoEnvio: 350,
-      horarioApertura: '12:00', horarioCierre: '15:00', comisionPorcentaje: 20, zonaCobertura: 5000,
+      horarioApertura: '12:00', horarioCierre: '15:00', comisionPorcentaje: 2, zonaCobertura: 5000,
       colorFondo: '#1A0800', colorTexto: '#FFF8F0', colorAccento: '#F97316', // Brasa
     },
     {
@@ -153,7 +153,7 @@ const seed = async () => {
       direccion: 'Sarmiento 770', latitud: -35.620, longitud: -61.371,
       telefono: '2390445566', usuarioId: pollo.id, estado: 'cerrado', tipo: 'Comida',
       rating: 4.4, numCalificaciones: 37, costoEnvio: 200,
-      horarioApertura: '11:30', horarioCierre: '14:30', comisionPorcentaje: 20, zonaCobertura: 5000,
+      horarioApertura: '11:30', horarioCierre: '14:30', comisionPorcentaje: 2, zonaCobertura: 5000,
       colorFondo: '#292524', colorTexto: '#FAFAF9', colorAccento: '#D97706', // Café
     },
     // ── BEBIDAS ───────────────────────────────────────────────────────────────
@@ -163,7 +163,7 @@ const seed = async () => {
       direccion: 'Belgrano 112', latitud: -35.617, longitud: -61.360,
       telefono: '2390556677', usuarioId: licorera.id, estado: 'abierto', tipo: 'Bebidas',
       rating: 4.6, numCalificaciones: 44, costoEnvio: 150,
-      horarioApertura: '10:00', horarioCierre: '23:00', comisionPorcentaje: 15, zonaCobertura: 5000,
+      horarioApertura: '10:00', horarioCierre: '23:00', comisionPorcentaje: 2, zonaCobertura: 5000,
       colorFondo: '#4A0522', colorTexto: '#FFF1F2', colorAccento: '#F43F5E', // Vino
     },
     {
@@ -172,7 +172,7 @@ const seed = async () => {
       direccion: 'Av. Roca 550', latitud: -35.624, longitud: -61.367,
       telefono: '2390667788', usuarioId: cerveceria.id, estado: 'abierto', tipo: 'Bebidas',
       rating: 4.8, numCalificaciones: 23, costoEnvio: 200,
-      horarioApertura: '16:00', horarioCierre: '01:00', comisionPorcentaje: 15, zonaCobertura: 5000,
+      horarioApertura: '16:00', horarioCierre: '01:00', comisionPorcentaje: 2, zonaCobertura: 5000,
       colorFondo: '#431407', colorTexto: '#FFF7ED', colorAccento: '#EA580C', // Cerveza
     },
     // ── FARMACIA ──────────────────────────────────────────────────────────────
@@ -182,7 +182,7 @@ const seed = async () => {
       direccion: 'Belgrano 350', latitud: -35.617, longitud: -61.362,
       telefono: '2390555666', usuarioId: farmacia.id, estado: 'abierto', tipo: 'Farmacia',
       rating: 4.9, numCalificaciones: 67, costoEnvio: 150,
-      horarioApertura: '08:00', horarioCierre: '22:00', comisionPorcentaje: 15, zonaCobertura: 5000,
+      horarioApertura: '08:00', horarioCierre: '22:00', comisionPorcentaje: 2, zonaCobertura: 5000,
       colorFondo: '#F0FDF4', colorTexto: '#14532D', colorAccento: '#16A34A', // Fresco
     },
     {
@@ -191,7 +191,7 @@ const seed = async () => {
       direccion: 'Av San Martín 180', latitud: -35.615, longitud: -61.364,
       telefono: '2390778899', usuarioId: farmaciaSM.id, estado: 'abierto', tipo: 'Farmacia',
       rating: 4.7, numCalificaciones: 51, costoEnvio: 150,
-      horarioApertura: '00:00', horarioCierre: '23:59', comisionPorcentaje: 15, zonaCobertura: 5000,
+      horarioApertura: '00:00', horarioCierre: '23:59', comisionPorcentaje: 2, zonaCobertura: 5000,
       colorFondo: '#F0FDFA', colorTexto: '#134E4A', colorAccento: '#14B8A6', // Menta
     },
     // ── SUPERMERCADO ──────────────────────────────────────────────────────────
@@ -201,7 +201,7 @@ const seed = async () => {
       direccion: 'Pellegrini 430', latitud: -35.619, longitud: -61.373,
       telefono: '2390889900', usuarioId: superdia.id, estado: 'abierto', tipo: 'Supermercado',
       rating: 4.3, numCalificaciones: 29, costoEnvio: 300,
-      horarioApertura: '08:00', horarioCierre: '21:00', comisionPorcentaje: 15, zonaCobertura: 5000,
+      horarioApertura: '08:00', horarioCierre: '21:00', comisionPorcentaje: 2, zonaCobertura: 5000,
       colorFondo: '#1B4332', colorTexto: '#FFFFFF', colorAccento: '#52B788', // Naturaleza
     },
     {
@@ -210,7 +210,7 @@ const seed = async () => {
       direccion: 'Moreno 290', latitud: -35.623, longitud: -61.369,
       telefono: '2390990011', usuarioId: almacen.id, estado: 'cerrado', tipo: 'Supermercado',
       rating: 4.5, numCalificaciones: 38, costoEnvio: 250,
-      horarioApertura: '07:30', horarioCierre: '13:00', comisionPorcentaje: 15, zonaCobertura: 5000,
+      horarioApertura: '07:30', horarioCierre: '13:00', comisionPorcentaje: 2, zonaCobertura: 5000,
       colorFondo: '#FFFBEB', colorTexto: '#713F12', colorAccento: '#D97706', // Miel
     },
     // ── OTROS ─────────────────────────────────────────────────────────────────
@@ -220,7 +220,7 @@ const seed = async () => {
       direccion: 'Colón 650', latitud: -35.621, longitud: -61.375,
       telefono: '2390001122', usuarioId: ferreteria.id, estado: 'abierto', tipo: 'Otros',
       rating: 4.4, numCalificaciones: 16, costoEnvio: 350,
-      horarioApertura: '08:00', horarioCierre: '12:30', comisionPorcentaje: 15, zonaCobertura: 5000,
+      horarioApertura: '08:00', horarioCierre: '12:30', comisionPorcentaje: 2, zonaCobertura: 5000,
       colorFondo: '#1C1917', colorTexto: '#F5F5F4', colorAccento: '#F59E0B', // Acero
     },
     {
@@ -229,7 +229,7 @@ const seed = async () => {
       direccion: 'Reconquista 120', latitud: -35.618, longitud: -61.358,
       telefono: '2390112244', usuarioId: heladeria.id, estado: 'abierto', tipo: 'Otros',
       rating: 4.9, numCalificaciones: 93, costoEnvio: 200,
-      horarioApertura: '14:00', horarioCierre: '23:00', comisionPorcentaje: 15, zonaCobertura: 5000,
+      horarioApertura: '14:00', horarioCierre: '23:00', comisionPorcentaje: 2, zonaCobertura: 5000,
       colorFondo: '#FDF4FF', colorTexto: '#701A75', colorAccento: '#E879F9', // Pastel
     },
     {
@@ -238,7 +238,7 @@ const seed = async () => {
       direccion: 'Av San Martín 680', latitud: -35.620, longitud: -61.361,
       telefono: '2390223355', usuarioId: libreria.id, estado: 'cerrado', tipo: 'Otros',
       rating: 4.2, numCalificaciones: 11, costoEnvio: 150,
-      horarioApertura: '08:30', horarioCierre: '13:00', comisionPorcentaje: 15, zonaCobertura: 5000,
+      horarioApertura: '08:30', horarioCierre: '13:00', comisionPorcentaje: 2, zonaCobertura: 5000,
       colorFondo: '#FAF5FF', colorTexto: '#4A1D96', colorAccento: '#8B5CF6', // Aurora
     },
   ]);

@@ -157,7 +157,8 @@ const comercianteDashboard = async (req, res) => {
 
     const [pedidosHoy, ingresosHoy, pendientes, preparando, listos, pedidosActivos] = await Promise.all([
       Pedido.count({ where: { comercioId, estado: 'entregado', horaEntregaReal: { [Op.gte]: hoy } } }),
-      Pedido.sum('total', { where: { comercioId, estado: 'entregado', horaEntregaReal: { [Op.gte]: hoy } } }),
+      // Ventas del comerciante = subtotal (el envío va al delivery y la comisión al admin)
+      Pedido.sum('subtotal', { where: { comercioId, estado: 'entregado', horaEntregaReal: { [Op.gte]: hoy } } }),
       Pedido.count({ where: { comercioId, estado: 'pendiente' } }),
       Pedido.count({ where: { comercioId, estado: 'preparando' } }),
       Pedido.count({ where: { comercioId, estado: 'listo' } }),
@@ -246,11 +247,11 @@ const comercianteDashboardConSemana = async (req, res) => {
 
     const [pedidosHoy, ingresosHoy, pedidosPendientes, pedidosActivos, pedidosSemana, ventasSemana, canceladosSemana] = await Promise.all([
       Pedido.count({ where: { comercioId: comercio.id, estado: 'entregado', horaEntregaReal: { [Op.gte]: hoy } } }),
-      Pedido.sum('total', { where: { comercioId: comercio.id, estado: 'entregado', horaEntregaReal: { [Op.gte]: hoy } } }),
+      Pedido.sum('subtotal', { where: { comercioId: comercio.id, estado: 'entregado', horaEntregaReal: { [Op.gte]: hoy } } }),
       Pedido.count({ where: { comercioId: comercio.id, estado: 'pendiente' } }),
       Pedido.count({ where: { comercioId: comercio.id, estado: { [Op.in]: ACTIVOS } } }),
       Pedido.count({ where: { comercioId: comercio.id, estado: 'entregado', createdAt: { [Op.gte]: semana } } }),
-      Pedido.sum('total', { where: { comercioId: comercio.id, estado: 'entregado', createdAt: { [Op.gte]: semana } } }),
+      Pedido.sum('subtotal', { where: { comercioId: comercio.id, estado: 'entregado', createdAt: { [Op.gte]: semana } } }),
       Pedido.count({ where: { comercioId: comercio.id, estado: 'cancelado', createdAt: { [Op.gte]: semana } } }),
     ]);
 

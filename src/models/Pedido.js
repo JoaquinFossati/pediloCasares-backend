@@ -51,6 +51,11 @@ const Pedido = sequelize.define('Pedido', {
     type: DataTypes.DECIMAL(10, 2),
     defaultValue: 0,
   },
+  // Comisión que paga el cliente (se suma al total). Null en pedidos viejos.
+  comision: {
+    type: DataTypes.DECIMAL(10, 2),
+    allowNull: true,
+  },
   total: {
     type: DataTypes.DECIMAL(10, 2),
     allowNull: false,

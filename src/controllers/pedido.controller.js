@@ -4,6 +4,7 @@ const { Pedido, DetallePedido, Producto, Comercio, User, VarianteProducto, Cupon
 const { sendPush } = require('../utils/notifications');
 const { acreditarPagoAdmin, distribuirPedido, distribuirRetiroOnline, distribuirRetiroEfectivo } = require('../services/wallet.service');
 const { crearNotificacion } = require('../services/notificacion.service');
+const { calcularComision, calcularTotalPedido } = require('../utils/money');
 
 const generarCodigo = () => String(Math.floor(1000 + Math.random() * 9000));
 
@@ -143,7 +144,13 @@ const crear = async (req, res) => {
       }
     }
 
-    const total = subtotal + costoEnvio - descuento;
+    const comision = calcularComision(subtotal, comercio.comisionPorcentaje ?? 2);
+    const total = calcularTotalPedido({
+      subtotal,
+      costoEnvio,
+      descuento,
+      comision,
+    });
 
     const pedido = await Pedido.create({
       clienteId,
@@ -154,6 +161,7 @@ const crear = async (req, res) => {
       subtotal,
       costoEnvio,
       descuento,
+      comision,
       cuponId,
       total,
       metodoPago,
@@ -262,7 +270,7 @@ const listarMisPedidos = async (req, res) => {
       where,
       include: [
         { model: DetallePedido, as: 'detalles' },
-        { model: Comercio, as: 'comercio', attributes: ['id', 'nombre', 'foto'] },
+        { model: Comercio, as: 'comercio', attributes: ['id', 'nombre', 'foto', 'comisionPorcentaje'] },
       ],
       order: [['createdAt', 'DESC']],
       limit: parseInt(limit),
@@ -410,9 +418,14 @@ const cambiarEstado = async (req, res) => {
       const pedidoConComercio = await Pedido.findByPk(pedido.id, {
         include: [{ model: Comercio, as: 'comercio', attributes: ['id', 'usuarioId', 'comisionPorcentaje'] }],
       });
-      const comisionPct = parseFloat(pedidoConComercio.comercio?.comisionPorcentaje ?? 10);
-      const comision    = parseFloat((parseFloat(pedido.subtotal) * comisionPct / 100).toFixed(2));
-      const comercianteNet = parseFloat((parseFloat(pedido.subtotal) - comision).toFixed(2));
+      const comisionPct = parseFloat(pedidoConComercio.comercio?.comisionPorcentaje ?? 2);
+      const esLegado    = pedidoConComercio.comision === null || pedidoConComercio.comision === undefined;
+      const comision    = esLegado
+        ? parseFloat((parseFloat(pedido.subtotal) * comisionPct / 100).toFixed(2))
+        : parseFloat(pedidoConComercio.comision);
+      const comercianteNet = esLegado
+        ? parseFloat((parseFloat(pedido.subtotal) - comision).toFixed(2))
+        : parseFloat(pedido.subtotal);
 
       if (pedido.metodoPago === 'efectivo') {
         // Comerciante cobró en mano → solo debe la comisión al admin
@@ -665,9 +678,14 @@ const confirmarEntrega = async (req, res) => {
     if (pedido.comercio) {
       const subtotal        = parseFloat(pedido.subtotal);
       const costoEnvio      = parseFloat(pedido.costoEnvio);
-      const comisionPct     = parseFloat(pedido.comercio.comisionPorcentaje ?? 10);
-      const comision        = parseFloat((subtotal * comisionPct / 100).toFixed(2));
-      const comercianteNet  = parseFloat((subtotal - comision).toFixed(2));
+      const comisionPct     = parseFloat(pedido.comercio.comisionPorcentaje ?? 2);
+      const esLegado        = pedido.comision === null || pedido.comision === undefined;
+      const comision        = esLegado
+        ? parseFloat((subtotal * comisionPct / 100).toFixed(2))
+        : parseFloat(pedido.comision);
+      const comercianteNet  = esLegado
+        ? parseFloat((subtotal - comision).toFixed(2))
+        : subtotal;
       crearNotificacion(pedido.comercio.usuarioId, {
         tipo:    'wallet',
         emoji:   '💰',
@@ -784,9 +802,10 @@ const historialComercio = async (req, res) => {
       offset: parseInt(offset),
     });
 
+    // El comerciante cobra el subtotal: el envío es del delivery y la comisión del admin.
     const totalVentas = pedidos
       .filter(p => p.estado === 'entregado')
-      .reduce((sum, p) => sum + parseFloat(p.total || 0), 0);
+      .reduce((sum, p) => sum + parseFloat(p.subtotal || p.total || 0), 0);
 
     res.json({ pedidos, count, totalVentas });
   } catch (err) {
@@ -927,12 +946,14 @@ const editarItems = async (req, res) => {
     }
 
     const costoEnvio = parseFloat(pedido.costoEnvio) || 0;
-    const total = subtotal + costoEnvio;
+    const descuento  = parseFloat(pedido.descuento) || 0;
+    const comision   = calcularComision(subtotal, pedido.comercio?.comisionPorcentaje ?? 2);
+    const total      = calcularTotalPedido({ subtotal, costoEnvio, descuento, comision });
 
     // Eliminar detalles anteriores y crear los nuevos
     await DetallePedido.destroy({ where: { pedidoId: pedido.id }, transaction: t });
     await DetallePedido.bulkCreate(detallesData, { transaction: t });
-    await pedido.update({ subtotal, total }, { transaction: t });
+    await pedido.update({ subtotal, comision, total }, { transaction: t });
 
     await t.commit();
 

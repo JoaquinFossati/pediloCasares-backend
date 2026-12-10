@@ -165,10 +165,10 @@ npm start                 # Expo
 ### Flujo del dinero (billetera)
 
 1. Cuando se confirma un pago online, el total queda en **standby** en el admin.
-2. Al entregarse el pedido:
-   - se descuenta la **comisión** de la plataforma sobre el subtotal,
-   - se acredita al **comerciante** su parte,
-   - se acredita al **delivery** el costo de envío.
+2. Al entregarse el pedido, el cliente ya pagó pedido + envío + comisión:
+   - el **comerciante** recibe el 100% del subtotal (sin descuentos),
+   - el **delivery** recibe el costo de envío,
+   - el **admin** se queda la comisión del servicio (menos el cupón, si hubo).
 3. En efectivo, el delivery cobra físicamente: su billetera registra la deuda y
    el admin recibe el equivalente antes de repartir.
 4. Los retiros son débitos contables con alias de destino.

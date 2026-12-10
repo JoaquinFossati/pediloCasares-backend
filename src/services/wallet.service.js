@@ -1,6 +1,6 @@
 const sequelize = require('../config/database');
 const { User, MovimientoWallet } = require('../models');
-const { calcularDistribucion, calcularComision } = require('../utils/money');
+const { calcularDistribucion, calcularComision, round2 } = require('../utils/money');
 
 /**
  * Registra un movimiento en la wallet de un usuario.
@@ -45,6 +45,18 @@ const getAdmin = async (t) => {
   return admin;
 };
 
+// ── Comisión del pedido ──────────────────────────────────────────────────────
+// Pedidos nuevos guardan la comisión cobrada al cliente en `pedido.comision`.
+// Pedidos viejos (columna NULL) mantienen el cálculo histórico, donde la
+// comisión se descontaba de la parte del comerciante.
+const comisionDelPedido = (pedido, subtotal) => {
+  if (pedido.comision !== null && pedido.comision !== undefined) {
+    return { comision: round2(pedido.comision), legado: false };
+  }
+  const pct = pedido.comercio?.comisionPorcentaje ?? 2;
+  return { comision: calcularComision(subtotal, pct), legado: true };
+};
+
 /**
  * PASO 1 — Acredita el total del pedido en la wallet del admin.
  * Se llama cuando el pago online es confirmado (MP webhook / confirmarManual).
@@ -83,11 +95,13 @@ const acreditarPagoAdmin = async (pedido) => {
  * PASO 2 — Distribuye los fondos de un pedido entregado con delivery.
  * Se llama cuando el delivery confirma la entrega con el código.
  *
- * Fórmulas:
- *   comision         = subtotal × (comisionPorcentaje / 100)
- *   comercianteShare = subtotal − comision
+ * Reparto actual (el cliente pagó subtotal + envío + comisión):
+ *   comercianteShare = subtotal completo
  *   deliveryShare    = costoEnvio
- *   adminNeto        = comision
+ *   adminNeto        = comisión (incluida en el total que pagó el cliente)
+ *
+ * Pedidos viejos (comision NULL) mantienen el reparto histórico:
+ *   comercianteShare = subtotal − comisión calculada
  *
  * Efectivo: delivery cobró el cash físicamente →
  *   1. delivery −total (efectivo_cobrado) + admin +total (pago_recibido)
@@ -104,12 +118,10 @@ const distribuirPedido = async (pedido) => {
   try {
     const subtotal         = parseFloat(pedido.subtotal);
     const total            = parseFloat(pedido.total);
-    const comisionPct      = parseFloat(pedido.comercio?.comisionPorcentaje ?? 10);
-    const { comision, comercianteShare, deliveryShare } = calcularDistribucion({
-      subtotal,
-      costoEnvio: pedido.costoEnvio,
-      comisionPorcentaje: comisionPct,
-    });
+    const { comision, legado } = comisionDelPedido(pedido, subtotal);
+    const { comercianteShare, deliveryShare } = legado
+      ? { comercianteShare: round2(subtotal - comision), deliveryShare: round2(pedido.costoEnvio || 0) }
+      : calcularDistribucion({ subtotal, costoEnvio: pedido.costoEnvio, comision });
     const num              = pedido.numeroPedido;
     const pid              = pedido.id;
     const deliveryId       = pedido.deliveryId;
@@ -144,15 +156,16 @@ const distribuirPedido = async (pedido) => {
 
 /**
  * Retiro + transferencia (PASO 2):
- * Admin ya recibió el total vía acreditarPagoAdmin.
- * Distribuye al comerciante su parte (sin costoEnvio porque no hay delivery).
+ * Admin ya recibió el total vía acreditarPagoAdmin (incluye la comisión).
+ * Distribuye al comerciante el subtotal completo (sin costoEnvio porque no
+ * hay delivery). La comisión queda para el admin.
  */
 const distribuirRetiroOnline = async (pedido) => {
   const t = await sequelize.transaction();
   try {
     const subtotal         = parseFloat(pedido.subtotal);
-    const comisionPct      = parseFloat(pedido.comercio?.comisionPorcentaje ?? 10);
-    const { comercianteShare } = calcularComision(subtotal, comisionPct);
+    const { comision, legado } = comisionDelPedido(pedido, subtotal);
+    const comercianteShare = legado ? round2(subtotal - comision) : round2(subtotal);
     const num              = pedido.numeroPedido;
     const pid              = pedido.id;
     const comercianteUserId = pedido.comercio.usuarioId;
@@ -173,15 +186,14 @@ const distribuirRetiroOnline = async (pedido) => {
 
 /**
  * Retiro + efectivo:
- * Comerciante cobró en mano directamente al cliente.
- * Solo debe la comisión al admin.
+ * El comerciante cobró en mano el total (que ya incluye la comisión).
+ * Solo debe transferirle la comisión al admin; se queda con el subtotal.
  */
 const distribuirRetiroEfectivo = async (pedido) => {
   const t = await sequelize.transaction();
   try {
     const subtotal      = parseFloat(pedido.subtotal);
-    const comisionPct   = parseFloat(pedido.comercio?.comisionPorcentaje ?? 10);
-    const { comision }  = calcularComision(subtotal, comisionPct);
+    const { comision }  = comisionDelPedido(pedido, subtotal);
     const num           = pedido.numeroPedido;
     const pid           = pedido.id;
     const comercianteUserId = pedido.comercio.usuarioId;

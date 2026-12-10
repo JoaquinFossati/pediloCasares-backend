@@ -11,31 +11,49 @@ const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 /**
  * Comisión de la plataforma sobre el subtotal de un pedido.
  *
+ * La paga el CLIENTE: se suma al total y NO se descuenta del comerciante.
+ *
  * @param {number|string} subtotal
- * @param {number|string} comisionPorcentaje  (ej: 10 = 10%)
- * @returns {{ comision: number, comercianteShare: number }}
+ * @param {number|string} comisionPorcentaje  (ej: 2 = 2%)
+ * @returns {number} monto de la comisión, redondeado a 2 decimales
  */
 const calcularComision = (subtotal, comisionPorcentaje) => {
   const sub = round2(subtotal || 0);
-  const pct = Number(comisionPorcentaje ?? 10);
-  const comision = round2(sub * pct / 100);
-  const comercianteShare = round2(sub - comision);
-  return { comision, comercianteShare };
+  const pct = Number(comisionPorcentaje ?? 2);
+  return round2(sub * pct / 100);
 };
 
 /**
- * Reparto de un pedido con delivery.
+ * Reparto de un pedido entregado.
  *
- *   comision         = subtotal × pct / 100
- *   comercianteShare = subtotal − comision
+ *   comision         = comisión que pagó el cliente (queda para el admin)
+ *   comercianteShare = subtotal completo (el comercio no paga la comisión)
  *   deliveryShare    = costoEnvio
  *
  * @returns {{ comision: number, comercianteShare: number, deliveryShare: number }}
  */
-const calcularDistribucion = ({ subtotal, costoEnvio, comisionPorcentaje }) => {
-  const { comision, comercianteShare } = calcularComision(subtotal, comisionPorcentaje);
-  const deliveryShare = round2(costoEnvio || 0);
-  return { comision, comercianteShare, deliveryShare };
+const calcularDistribucion = ({ subtotal, costoEnvio, comision }) => {
+  return {
+    comision:         round2(comision || 0),
+    comercianteShare: round2(subtotal || 0),
+    deliveryShare:    round2(costoEnvio || 0),
+  };
+};
+
+/**
+ * Total que paga el cliente:
+ *
+ *   total = subtotal + envío + comisión − descuento
+ *
+ * @returns {number} total redondeado a 2 decimales
+ */
+const calcularTotalPedido = ({ subtotal, costoEnvio, descuento, comision }) => {
+  return round2(
+    (Number(subtotal) || 0) +
+    (Number(costoEnvio) || 0) +
+    (Number(comision) || 0) -
+    (Number(descuento) || 0)
+  );
 };
 
 /**
@@ -56,4 +74,10 @@ const calcularDescuentoCupon = ({ tipo, valor, subtotal }) => {
   return round2(Math.min(Number(valor) || 0, sub));
 };
 
-module.exports = { round2, calcularComision, calcularDistribucion, calcularDescuentoCupon };
+module.exports = {
+  round2,
+  calcularComision,
+  calcularDistribucion,
+  calcularTotalPedido,
+  calcularDescuentoCupon,
+};
