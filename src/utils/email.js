@@ -12,12 +12,12 @@ const transporter = nodemailer.createTransport({
 
 async function sendResetPasswordEmail(email, nombre, codigo) {
   await transporter.sendMail({
-    from:    `"Pedílo Casares" <${process.env.SMTP_USER}>`,
+    from:    `"Pintó" <${process.env.SMTP_USER}>`,
     to:      email,
-    subject: 'Recuperación de contraseña - Pedílo Casares',
+    subject: 'Recuperación de contraseña - Pintó',
     html: `
       <div style="font-family: sans-serif; max-width: 480px; margin: 0 auto; padding: 24px;">
-        <h2 style="color: #E53E3E;">Pedílo Casares</h2>
+        <h2 style="color: #E53E3E;">Pintó</h2>
         <p>Hola <strong>${nombre}</strong>,</p>
         <p>Recibimos una solicitud para restablecer tu contraseña. Ingresá este código en la app:</p>
         <div style="text-align: center; margin: 32px 0;">
