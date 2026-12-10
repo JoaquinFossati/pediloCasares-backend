@@ -1,6 +1,8 @@
 const { Op } = require('sequelize');
-const { User, MovimientoWallet, Pedido, AdminSocio } = require('../models');
+const { User, MovimientoWallet, Pedido, AdminSocio, RecargaBilletera } = require('../models');
 const { mover } = require('../services/wallet.service');
+const { crearPreferenciaRecarga, sincronizarRecarga } = require('../services/recarga.service');
+const { validarMonto } = require('../utils/recargas');
 const sequelize = require('../config/database');
 
 // GET /wallet/mi-billetera
@@ -98,6 +100,70 @@ const ajuste = async (req, res) => {
     await t.rollback();
     console.error(err);
     res.status(500).json({ error: 'Error al aplicar ajuste' });
+  }
+};
+
+// ── Carga de saldo con MercadoPago ───────────────────────────────────────────
+// Cualquier usuario que pueda tener saldo negativo (delivery / comerciante)
+// puede cargar saldo por su cuenta. El saldo se acredita únicamente cuando
+// MercadoPago confirma el pago: no existe auto-acreditación.
+
+// POST /wallet/recargas   Body: { monto }
+const crearRecarga = async (req, res) => {
+  const { valido, monto, error } = validarMonto(req.body?.monto);
+  if (!valido) return res.status(400).json({ error });
+
+  try {
+    const usuario = await User.findByPk(req.user.id, { attributes: ['id', 'nombre'] });
+    if (!usuario) return res.status(404).json({ error: 'Usuario no encontrado' });
+
+    const { recarga, preference } = await crearPreferenciaRecarga({ usuario, monto });
+
+    res.status(201).json({
+      recargaId:        recarga.id,
+      monto:            parseFloat(recarga.monto),
+      estado:           recarga.estado,
+      initPoint:        preference.init_point,
+      sandboxInitPoint: preference.sandbox_init_point,
+    });
+  } catch (err) {
+    console.error('[wallet] crearRecarga error:', err.message || err);
+    const detalle = err.cause?.message || err.error || err.message;
+    res.status(500).json({ error: `No se pudo iniciar la carga de saldo: ${detalle || 'error desconocido'}` });
+  }
+};
+
+// GET /wallet/recargas/:id
+// Devuelve el estado de la carga y, si el pago ya está aprobado, acredita.
+const estadoRecarga = async (req, res) => {
+  try {
+    const recarga = await RecargaBilletera.findOne({
+      where: { id: req.params.id, usuarioId: req.user.id },
+    });
+    if (!recarga) return res.status(404).json({ error: 'Recarga no encontrada' });
+
+    let resultado = { estado: recarga.estado, saldo: null };
+
+    if (recarga.estado !== 'aprobada') {
+      try {
+        resultado = await sincronizarRecarga(recarga);
+      } catch (mpErr) {
+        // Si MercadoPago no responde, igual devolvemos lo que sabemos.
+        console.warn('[wallet] no se pudo sincronizar la recarga:', mpErr.message || mpErr);
+      }
+    }
+
+    const usuario = await User.findByPk(req.user.id, { attributes: ['saldo'] });
+
+    res.json({
+      recargaId: recarga.id,
+      monto:     parseFloat(recarga.monto),
+      estado:    resultado.estado || recarga.estado,
+      saldo:     resultado.saldo ?? parseFloat(usuario.saldo),
+    });
+  } catch (err) {
+    console.error('[wallet] estadoRecarga error:', err.message || err);
+    res.status(500).json({ error: 'Error al consultar la carga de saldo' });
   }
 };
 
@@ -299,6 +365,8 @@ module.exports = {
   ajuste,
   retirar,
   configurarAlias,
+  crearRecarga,
+  estadoRecarga,
   listarSocios,
   guardarSocio,
   eliminarSocio,

@@ -5,8 +5,12 @@ const walletController = require('../controllers/wallet.controller');
 
 router.get('/mi-billetera',  authenticate, authorize('admin', 'comerciante', 'delivery'), walletController.miBilletera);
 router.post('/retiro',       authenticate, authorize('admin', 'comerciante', 'delivery'), walletController.retirar);
-// Los depósitos los registra únicamente el admin desde /wallet/admin/ajuste.
-// No existe auto-acreditación para delivery: el saldo debe respaldarse con dinero real.
+
+// Carga de saldo autoservicio con MercadoPago (delivery y comerciante).
+// Sólo se acredita contra un pago real confirmado por MP.
+router.post('/recargas',     authenticate, authorize('comerciante', 'delivery'), walletController.crearRecarga);
+router.get('/recargas/:id',  authenticate, authorize('comerciante', 'delivery'), walletController.estadoRecarga);
+
 router.patch('/alias',       authenticate, authorize('admin', 'comerciante', 'delivery'), walletController.configurarAlias);
 
 router.get('/admin/resumen',       authenticate, authorize('admin'), walletController.resumenAdmin);

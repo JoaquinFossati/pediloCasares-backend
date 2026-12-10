@@ -1,20 +1,13 @@
-const { MercadoPagoConfig, Preference, Payment } = require('mercadopago');
+const { Preference, Payment } = require('mercadopago');
 const { Pedido } = require('../models');
 const { getIO } = require('../config/socketInstance');
 const { acreditarPagoAdmin } = require('../services/wallet.service');
+const { acreditarRecarga } = require('../services/recarga.service');
+const { getMPClient } = require('../utils/mpClient');
 const { validarFirmaMP } = require('../utils/mercadoPago');
+const { parsearReferencia } = require('../utils/recargas');
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
-
-const getMPClient = () => {
-  if (!process.env.MP_ACCESS_TOKEN) {
-    throw new Error('MP_ACCESS_TOKEN no configurado en .env');
-  }
-  return new MercadoPagoConfig({
-    accessToken: process.env.MP_ACCESS_TOKEN,
-    options: { timeout: 10000 },
-  });
-};
 
 // ── POST /pagos/mp/preferencia ─────────────────────────────────────────────
 // Cliente pide el link de pago para su pedido (se llama desde PedidoConfirmadoScreen)
@@ -120,8 +113,24 @@ const webhook = async (req, res) => {
 
     if (!payment?.external_reference) return;
 
-    const pedidoId = payment.external_reference;
-    const status   = payment.status; // 'approved' | 'rejected' | 'pending' | 'in_process'
+    const referencia = parsearReferencia(payment.external_reference);
+    const status     = payment.status; // 'approved' | 'rejected' | 'pending' | 'in_process'
+
+    // Carga de saldo de billetera: sólo acredita si el pago fue aprobado.
+    if (referencia.tipo === 'recarga') {
+      if (status === 'approved') {
+        try {
+          await acreditarRecarga(referencia.id, payment); // idempotente
+          console.log(`[MP] Recarga ${referencia.id} acreditada en la billetera`);
+        } catch (recargaErr) {
+          console.error('[MP] Error al acreditar recarga:', recargaErr.message);
+        }
+      }
+      return;
+    }
+
+    const pedidoId = referencia.id;
+    if (referencia.tipo !== 'pedido' || !pedidoId) return;
 
     const pedido = await Pedido.findByPk(pedidoId);
     if (!pedido) return;
