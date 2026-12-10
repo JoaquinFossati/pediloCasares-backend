@@ -171,8 +171,16 @@ npm start                 # Expo
    - se acredita al **delivery** el costo de envío.
 3. En efectivo, el delivery cobra físicamente: su billetera registra la deuda y
    el admin recibe el equivalente antes de repartir.
-4. Los retiros son débitos contables con alias de destino. **No** hay
-   auto-acreditación de saldo: los depósitos los registra únicamente el admin.
+4. Los retiros son débitos contables con alias de destino.
+5. **Carga de saldo autoservicio**: delivery y comerciante pueden cargar saldo con
+   MercadoPago desde la app. La carga se crea como *pendiente* y el saldo se
+   acredita **solo** cuando MercadoPago confirma el pago (idempotente). No existe
+   auto-acreditación: el saldo siempre está respaldado por un pago real.
+
+> En desarrollo (backend en IP local) MercadoPago no puede alcanzar el webhook,
+> así que la app consulta el estado del pago al volver del checkout
+> (`GET /api/wallet/recargas/:id`). En producción, con `MP_WEBHOOK_URL` público,
+> la acreditación llega también por webhook.
 
 ---
 
@@ -180,6 +188,7 @@ npm start                 # Expo
 
 - [ ] `JWT_SECRET` largo y único.
 - [ ] `MP_WEBHOOK_SECRET` configurado (el webhook valida firma HMAC).
+- [ ] `MP_WEBHOOK_URL` con una URL pública HTTPS (requerido para acreditar recargas por webhook).
 - [ ] Datos bancarios en variables del backend (`CUENTA_*`), nunca en la app.
 - [ ] Contraseñas del seeder rotadas; `NODE_ENV=production`.
 - [ ] `ALLOWED_ORIGINS` restringido.
