@@ -1,6 +1,7 @@
 const { Comercio, Categoria, Producto, VarianteProducto, User, Pedido } = require('../models');
 const { Op } = require('sequelize');
-const { obtenerComisionGlobal, resolverComisionPorcentaje } = require('../services/configuracion.service');
+const { obtenerComisionGlobal, resolverComisionPorcentaje,
+        obtenerCostoEnvioGlobal, resolverCostoEnvio } = require('../services/configuracion.service');
 
 // '' o null significa "heredar la comisión general de la plataforma".
 const normalizarComision = (valor) => {
@@ -8,6 +9,18 @@ const normalizarComision = (valor) => {
   const n = Number(valor);
   if (!Number.isFinite(n) || n < 0 || n > 100) {
     const err = new Error('La comisión debe ser un número entre 0 y 100');
+    err.status = 400;
+    throw err;
+  }
+  return n;
+};
+
+// '' o null significa "heredar el costo de envío general de la plataforma".
+const normalizarCostoEnvio = (valor) => {
+  if (valor === null || valor === undefined || valor === '') return null;
+  const n = Number(valor);
+  if (!Number.isFinite(n) || n < 0) {
+    const err = new Error('El costo de envío debe ser un número mayor o igual a 0');
     err.status = 400;
     throw err;
   }
@@ -23,9 +36,13 @@ const listar = async (req, res) => {
       include: [{ model: User, as: 'propietario', attributes: ['id', 'nombre', 'email', 'telefono'] }],
       order: [['rating', 'DESC']],
     });
-    const comisionGlobal = await obtenerComisionGlobal();
+    const [comisionGlobal, costoEnvioGlobal] = await Promise.all([
+      obtenerComisionGlobal(),
+      obtenerCostoEnvioGlobal(),
+    ]);
     comercios.forEach((c) => {
       c.setDataValue('comisionPorcentajeEfectivo', c.comisionPorcentaje ?? comisionGlobal);
+      c.setDataValue('costoEnvioEfectivo', c.costoEnvio ?? costoEnvioGlobal);
     });
     res.json(comercios);
   } catch (err) {
@@ -51,6 +68,7 @@ const obtener = async (req, res) => {
     });
     if (!comercio) return res.status(404).json({ error: 'Comercio no encontrado' });
     comercio.setDataValue('comisionPorcentajeEfectivo', await resolverComisionPorcentaje(comercio));
+    comercio.setDataValue('costoEnvioEfectivo', await resolverCostoEnvio(comercio));
     res.json(comercio);
   } catch (err) {
     console.error(err);
@@ -68,11 +86,12 @@ const crear = async (req, res) => {
     const comercio = await Comercio.create({
       nombre, descripcion, direccion, latitud, longitud, telefono,
       horarioApertura, horarioCierre,
-      costoEnvio: costoEnvio !== undefined && costoEnvio !== '' ? Number(costoEnvio) : undefined,
+      costoEnvio: normalizarCostoEnvio(costoEnvio),
       comisionPorcentaje: normalizarComision(comisionPorcentaje),
       zonaCobertura, usuarioId,
     });
     comercio.setDataValue('comisionPorcentajeEfectivo', await resolverComisionPorcentaje(comercio));
+    comercio.setDataValue('costoEnvioEfectivo', await resolverCostoEnvio(comercio));
     res.status(201).json(comercio);
   } catch (err) {
     console.error(err);
@@ -99,14 +118,15 @@ const actualizar = async (req, res) => {
       : camposComunes;
     campos.forEach(c => {
       if (req.body[c] !== undefined) {
-        comercio[c] = c === 'comisionPorcentaje'
-          ? normalizarComision(req.body[c])
-          : req.body[c];
+        if (c === 'comisionPorcentaje')        comercio[c] = normalizarComision(req.body[c]);
+        else if (c === 'costoEnvio')           comercio[c] = normalizarCostoEnvio(req.body[c]);
+        else                                   comercio[c] = req.body[c];
       }
     });
 
     await comercio.save();
     comercio.setDataValue('comisionPorcentajeEfectivo', await resolverComisionPorcentaje(comercio));
+    comercio.setDataValue('costoEnvioEfectivo', await resolverCostoEnvio(comercio));
     res.json(comercio);
   } catch (err) {
     console.error(err);

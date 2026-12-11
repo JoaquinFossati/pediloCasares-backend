@@ -5,7 +5,7 @@ const { sendPush } = require('../utils/notifications');
 const { acreditarPagoAdmin, distribuirPedido, distribuirRetiroOnline, distribuirRetiroEfectivo } = require('../services/wallet.service');
 const { crearNotificacion } = require('../services/notificacion.service');
 const { calcularComision, calcularTotalPedido, calcularEfectivoARendir } = require('../utils/money');
-const { resolverComisionPorcentaje } = require('../services/configuracion.service');
+const { resolverComisionPorcentaje, resolverCostoEnvio } = require('../services/configuracion.service');
 
 const generarCodigo = () => String(Math.floor(1000 + Math.random() * 9000));
 
@@ -121,7 +121,7 @@ const crear = async (req, res) => {
       });
     }
 
-    const costoEnvio = tipoEntrega === 'retiro' ? 0 : (parseFloat(comercio.costoEnvio) || 0);
+    const costoEnvio = tipoEntrega === 'retiro' ? 0 : await resolverCostoEnvio(comercio);
     const expiraEn   = new Date(Date.now() + 5 * 60 * 1000);
 
     // Aplicar cupón si se proporcionó

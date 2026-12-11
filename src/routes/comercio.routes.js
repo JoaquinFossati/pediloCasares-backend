@@ -87,7 +87,8 @@ const validate = require('../middleware/validate.middleware');
 const crearRules = [
   body('nombre').trim().notEmpty(),
   body('direccion').trim().notEmpty(),
-  body('comisionPorcentaje').optional().isFloat({ min: 0, max: 100 }),
+  body('comisionPorcentaje').optional({ values: 'falsy' }).isFloat({ min: 0, max: 100 }),
+  body('costoEnvio').optional({ values: 'falsy' }).isFloat({ min: 0 }),
   body('zonaCobertura').optional().isInt({ min: 100 }),
 ];
 

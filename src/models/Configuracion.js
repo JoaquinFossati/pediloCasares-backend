@@ -4,8 +4,9 @@ const sequelize = require('../config/database');
 /**
  * Configuración global de la plataforma (clave/valor).
  *
- * Por ahora se usa para `comision_global`, el porcentaje de comisión que paga
- * el cliente. Cada comercio puede pisarlo con su propio `comisionPorcentaje`.
+ * Se usa para `comision_global` y `costo_envio_global`, los valores que paga
+ * el cliente. Cada comercio puede pisarlos con su propio `comisionPorcentaje`
+ * y `costoEnvio`.
  */
 const Configuracion = sequelize.define('Configuracion', {
   clave: {

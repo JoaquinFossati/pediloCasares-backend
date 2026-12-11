@@ -68,9 +68,11 @@ const Comercio = sequelize.define('Comercio', {
     defaultValue: 'Otros',
     allowNull: false,
   },
+  // Costo de envío propio del comercio. null = usa el costo general de la plataforma.
   costoEnvio: {
     type: DataTypes.FLOAT,
-    defaultValue: 50,
+    allowNull: true,
+    defaultValue: null,
   },
   // Comisión propia del comercio. null = usa la comisión general de la plataforma.
   comisionPorcentaje: {

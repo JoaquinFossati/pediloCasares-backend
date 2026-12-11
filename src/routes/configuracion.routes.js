@@ -18,4 +18,14 @@ router.put(
   controller.actualizarComision
 );
 
+// Costo de envío general; cada comercio puede pisarlo con el suyo.
+router.put(
+  '/costo-envio',
+  authenticate,
+  authorize('admin'),
+  body('costoEnvioGlobal').isFloat({ min: 0 }),
+  validate,
+  controller.actualizarCostoEnvio
+);
+
 module.exports = router;
