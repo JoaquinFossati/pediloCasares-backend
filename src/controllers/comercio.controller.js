@@ -20,7 +20,7 @@ const listar = async (req, res) => {
     const where = todos === 'true' ? {} : { estado: ['abierto', 'cerrado'] };
     const comercios = await Comercio.findAll({
       where,
-      include: [{ model: User, as: 'propietario', attributes: ['id', 'nombre', 'email'] }],
+      include: [{ model: User, as: 'propietario', attributes: ['id', 'nombre', 'email', 'telefono'] }],
       order: [['rating', 'DESC']],
     });
     const comisionGlobal = await obtenerComisionGlobal();
@@ -38,7 +38,7 @@ const obtener = async (req, res) => {
   try {
     const comercio = await Comercio.findByPk(req.params.id, {
       include: [
-        { model: User, as: 'propietario', attributes: ['id', 'nombre', 'email'] },
+        { model: User, as: 'propietario', attributes: ['id', 'nombre', 'email', 'telefono'] },
         {
           model: Categoria, as: 'categorias',
           include: [{
@@ -61,13 +61,15 @@ const obtener = async (req, res) => {
 const crear = async (req, res) => {
   try {
     const { nombre, descripcion, direccion, latitud, longitud, telefono,
-            horarioApertura, horarioCierre, comisionPorcentaje, zonaCobertura } = req.body;
+            horarioApertura, horarioCierre, costoEnvio, comisionPorcentaje, zonaCobertura } = req.body;
 
     const usuarioId = req.user.rol === 'admin' ? (req.body.usuarioId || req.user.id) : req.user.id;
 
     const comercio = await Comercio.create({
       nombre, descripcion, direccion, latitud, longitud, telefono,
-      horarioApertura, horarioCierre, comisionPorcentaje: normalizarComision(comisionPorcentaje),
+      horarioApertura, horarioCierre,
+      costoEnvio: costoEnvio !== undefined && costoEnvio !== '' ? Number(costoEnvio) : undefined,
+      comisionPorcentaje: normalizarComision(comisionPorcentaje),
       zonaCobertura, usuarioId,
     });
     comercio.setDataValue('comisionPorcentajeEfectivo', await resolverComisionPorcentaje(comercio));
@@ -87,12 +89,13 @@ const actualizar = async (req, res) => {
       return res.status(403).json({ error: 'Sin permiso para editar este comercio' });
     }
 
+    // El comerciante administra los datos del local. El admin solo puede
+    // ajustar el costo de envío y la comisión; el resto lo ve en modo lectura.
     const camposComunes = ['nombre', 'descripcion', 'foto', 'logo', 'tipo', 'direccion', 'latitud', 'longitud',
                            'telefono', 'horarioApertura', 'horarioCierre', 'horariosSemana',
                            'colorFondo', 'colorTexto', 'colorAccento'];
-    const camposSoloAdmin = ['costoEnvio', 'comisionPorcentaje', 'zonaCobertura'];
     const campos = req.user.rol === 'admin'
-      ? [...camposComunes, ...camposSoloAdmin]
+      ? ['costoEnvio', 'comisionPorcentaje']
       : camposComunes;
     campos.forEach(c => {
       if (req.body[c] !== undefined) {
