@@ -3,6 +3,7 @@ const {
   calcularComision,
   calcularDistribucion,
   calcularTotalPedido,
+  calcularEfectivoARendir,
   calcularDescuentoCupon,
 } = require('../src/utils/money');
 
@@ -74,6 +75,20 @@ describe('calcularTotalPedido', () => {
     expect(
       calcularTotalPedido({ subtotal: 99.99, costoEnvio: 0, descuento: 0, comision: 2 })
     ).toBe(101.99);
+  });
+});
+
+describe('calcularEfectivoARendir', () => {
+  test('en efectivo el delivery rinde el total menos el envío que se queda', () => {
+    expect(calcularEfectivoARendir({ total: 10500, costoEnvio: 300 })).toBe(10200);
+  });
+
+  test('sin envío rinde el total completo', () => {
+    expect(calcularEfectivoARendir({ total: 10500, costoEnvio: 0 })).toBe(10500);
+  });
+
+  test('redondea a 2 decimales', () => {
+    expect(calcularEfectivoARendir({ total: 101.99, costoEnvio: 1.5 })).toBe(100.49);
   });
 });
 

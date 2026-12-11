@@ -4,7 +4,7 @@ const { Pedido, DetallePedido, Producto, Comercio, User, VarianteProducto, Cupon
 const { sendPush } = require('../utils/notifications');
 const { acreditarPagoAdmin, distribuirPedido, distribuirRetiroOnline, distribuirRetiroEfectivo } = require('../services/wallet.service');
 const { crearNotificacion } = require('../services/notificacion.service');
-const { calcularComision, calcularTotalPedido } = require('../utils/money');
+const { calcularComision, calcularTotalPedido, calcularEfectivoARendir } = require('../utils/money');
 const { resolverComisionPorcentaje } = require('../services/configuracion.service');
 
 const generarCodigo = () => String(Math.floor(1000 + Math.random() * 9000));
@@ -550,13 +550,19 @@ const aceptarDelivery = async (req, res) => {
       return res.status(409).json({ error: 'Este pedido ya tiene delivery asignado' });
     }
 
-    // Verificar saldo suficiente para pedidos en efectivo
+    // Verificar saldo suficiente para pedidos en efectivo.
+    // El delivery se queda el envío en mano, así que solo debe rendir
+    // el pedido + la comisión (total − envío).
     if (pedido.metodoPago === 'efectivo') {
+      const requerido = calcularEfectivoARendir({
+        total: pedido.total,
+        costoEnvio: pedido.costoEnvio,
+      });
       const deliveryUser = await User.findByPk(deliveryId, { attributes: ['saldo'] });
-      if (parseFloat(deliveryUser.saldo) < parseFloat(pedido.total)) {
+      if (parseFloat(deliveryUser.saldo) < requerido) {
         await t.rollback();
         return res.status(400).json({
-          error: `Saldo Insuficiente: Pedido con pago en efectivo $${parseFloat(pedido.total).toFixed(2)}. Tu saldo actual: $${parseFloat(deliveryUser.saldo).toFixed(2)}`,
+          error: `Saldo Insuficiente: Pedido con pago en efectivo $${requerido.toFixed(2)}. Tu saldo actual: $${parseFloat(deliveryUser.saldo).toFixed(2)}`,
         });
       }
     }
@@ -696,11 +702,14 @@ const confirmarEntrega = async (req, res) => {
         data:    { screen: 'Billetera' },
       }).catch(console.error);
       if (pedido.deliveryId && costoEnvio > 0) {
+        const esEfectivo = pedido.metodoPago === 'efectivo';
         crearNotificacion(pedido.deliveryId, {
           tipo:    'wallet',
-          emoji:   '💰',
-          titulo:  'Ganancia acreditada',
-          mensaje: `+$${costoEnvio.toFixed(2)} por entrega #${pedido.numeroPedido}`,
+          emoji:   esEfectivo ? '💵' : '💰',
+          titulo:  esEfectivo ? 'Envío cobrado en efectivo' : 'Ganancia acreditada',
+          mensaje: esEfectivo
+            ? `+$${costoEnvio.toFixed(2)} en mano por entrega #${pedido.numeroPedido}`
+            : `+$${costoEnvio.toFixed(2)} por entrega #${pedido.numeroPedido}`,
           data:    { screen: 'Billetera' },
         }).catch(console.error);
       }

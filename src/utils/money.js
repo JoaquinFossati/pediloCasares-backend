@@ -57,6 +57,18 @@ const calcularTotalPedido = ({ subtotal, costoEnvio, descuento, comision }) => {
 };
 
 /**
+ * Efectivo que el delivery debe rendir al sistema en un pedido en efectivo.
+ *
+ * El cliente paga el total (pedido + envío + comisión), pero el delivery se
+ * queda el envío en mano. Por eso rinde solo `total − envío`.
+ *
+ * @returns {number} monto a rendir, redondeado a 2 decimales
+ */
+const calcularEfectivoARendir = ({ total, costoEnvio }) => {
+  return round2((Number(total) || 0) - (Number(costoEnvio) || 0));
+};
+
+/**
  * Descuento de un cupón sobre un subtotal.
  * - porcentaje: subtotal × valor / 100
  * - fijo: valor, nunca mayor al subtotal
@@ -79,5 +91,6 @@ module.exports = {
   calcularComision,
   calcularDistribucion,
   calcularTotalPedido,
+  calcularEfectivoARendir,
   calcularDescuentoCupon,
 };

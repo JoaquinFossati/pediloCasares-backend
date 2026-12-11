@@ -172,8 +172,9 @@ npm start                 # Expo
    La comisión se configura **global** en Admin → Comercios y admite un valor
    propio por comercio (si está vacío, hereda el global). Se calcula sobre el
    subtotal antes del cupón.
-3. En efectivo, el delivery cobra físicamente: su billetera registra la deuda y
-   el admin recibe el equivalente antes de repartir.
+3. En efectivo, el delivery cobra el total en mano y se queda el envío. Su
+   billetera se debita solo por pedido + comisión (total − envío) y el admin
+   recibe ese monto antes de repartir. El envío no se acredita online.
 4. Los retiros son débitos contables con alias de destino.
 5. **Carga de saldo autoservicio**: delivery y comerciante pueden cargar saldo con
    MercadoPago desde la app. La carga se crea como *pendiente* y el saldo se
