@@ -13,8 +13,7 @@
 
 const TABLES = [
   'admin_socios',
-  'notificaciones',
-  'movimientos_wallet',
+  'notificaciones',  'movimientos_wallet',
   'mensajes',
   'detalles_pedido',
   'variantes_producto',
@@ -26,6 +25,7 @@ const TABLES = [
   'comercios',
   'direcciones',
   'users',
+  'configuraciones',
 ];
 
 module.exports = {

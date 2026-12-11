@@ -169,6 +169,9 @@ npm start                 # Expo
    - el **comerciante** recibe el 100% del subtotal (sin descuentos),
    - el **delivery** recibe el costo de envío,
    - el **admin** se queda la comisión del servicio (menos el cupón, si hubo).
+   La comisión se configura **global** en Admin → Comercios y admite un valor
+   propio por comercio (si está vacío, hereda el global). Se calcula sobre el
+   subtotal antes del cupón.
 3. En efectivo, el delivery cobra físicamente: su billetera registra la deuda y
    el admin recibe el equivalente antes de repartir.
 4. Los retiros son débitos contables con alias de destino.

@@ -5,6 +5,7 @@ const { sendPush } = require('../utils/notifications');
 const { acreditarPagoAdmin, distribuirPedido, distribuirRetiroOnline, distribuirRetiroEfectivo } = require('../services/wallet.service');
 const { crearNotificacion } = require('../services/notificacion.service');
 const { calcularComision, calcularTotalPedido } = require('../utils/money');
+const { resolverComisionPorcentaje } = require('../services/configuracion.service');
 
 const generarCodigo = () => String(Math.floor(1000 + Math.random() * 9000));
 
@@ -144,7 +145,8 @@ const crear = async (req, res) => {
       }
     }
 
-    const comision = calcularComision(subtotal, comercio.comisionPorcentaje ?? 2);
+    const comisionPct = await resolverComisionPorcentaje(comercio);
+    const comision = calcularComision(subtotal, comisionPct);
     const total = calcularTotalPedido({
       subtotal,
       costoEnvio,
@@ -418,7 +420,7 @@ const cambiarEstado = async (req, res) => {
       const pedidoConComercio = await Pedido.findByPk(pedido.id, {
         include: [{ model: Comercio, as: 'comercio', attributes: ['id', 'usuarioId', 'comisionPorcentaje'] }],
       });
-      const comisionPct = parseFloat(pedidoConComercio.comercio?.comisionPorcentaje ?? 2);
+      const comisionPct = await resolverComisionPorcentaje(pedidoConComercio.comercio);
       const esLegado    = pedidoConComercio.comision === null || pedidoConComercio.comision === undefined;
       const comision    = esLegado
         ? parseFloat((parseFloat(pedido.subtotal) * comisionPct / 100).toFixed(2))
@@ -678,7 +680,7 @@ const confirmarEntrega = async (req, res) => {
     if (pedido.comercio) {
       const subtotal        = parseFloat(pedido.subtotal);
       const costoEnvio      = parseFloat(pedido.costoEnvio);
-      const comisionPct     = parseFloat(pedido.comercio.comisionPorcentaje ?? 2);
+      const comisionPct     = await resolverComisionPorcentaje(pedido.comercio);
       const esLegado        = pedido.comision === null || pedido.comision === undefined;
       const comision        = esLegado
         ? parseFloat((subtotal * comisionPct / 100).toFixed(2))
@@ -947,7 +949,8 @@ const editarItems = async (req, res) => {
 
     const costoEnvio = parseFloat(pedido.costoEnvio) || 0;
     const descuento  = parseFloat(pedido.descuento) || 0;
-    const comision   = calcularComision(subtotal, pedido.comercio?.comisionPorcentaje ?? 2);
+    const comisionPct = await resolverComisionPorcentaje(pedido.comercio);
+    const comision   = calcularComision(subtotal, comisionPct);
     const total      = calcularTotalPedido({ subtotal, costoEnvio, descuento, comision });
 
     // Eliminar detalles anteriores y crear los nuevos

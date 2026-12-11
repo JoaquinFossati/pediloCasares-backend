@@ -72,9 +72,11 @@ const Comercio = sequelize.define('Comercio', {
     type: DataTypes.FLOAT,
     defaultValue: 50,
   },
+  // Comisión propia del comercio. null = usa la comisión general de la plataforma.
   comisionPorcentaje: {
     type: DataTypes.FLOAT,
-    defaultValue: 2,
+    allowNull: true,
+    defaultValue: null,
   },
   zonaCobertura: {
     type: DataTypes.INTEGER,

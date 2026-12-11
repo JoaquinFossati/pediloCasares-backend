@@ -1,6 +1,7 @@
 const sequelize = require('../config/database');
 const { User, MovimientoWallet } = require('../models');
 const { calcularDistribucion, calcularComision, round2 } = require('../utils/money');
+const { resolverComisionPorcentaje } = require('./configuracion.service');
 
 /**
  * Registra un movimiento en la wallet de un usuario.
@@ -49,11 +50,11 @@ const getAdmin = async (t) => {
 // Pedidos nuevos guardan la comisión cobrada al cliente en `pedido.comision`.
 // Pedidos viejos (columna NULL) mantienen el cálculo histórico, donde la
 // comisión se descontaba de la parte del comerciante.
-const comisionDelPedido = (pedido, subtotal) => {
+const comisionDelPedido = async (pedido, subtotal) => {
   if (pedido.comision !== null && pedido.comision !== undefined) {
     return { comision: round2(pedido.comision), legado: false };
   }
-  const pct = pedido.comercio?.comisionPorcentaje ?? 2;
+  const pct = await resolverComisionPorcentaje(pedido.comercio);
   return { comision: calcularComision(subtotal, pct), legado: true };
 };
 
@@ -118,7 +119,7 @@ const distribuirPedido = async (pedido) => {
   try {
     const subtotal         = parseFloat(pedido.subtotal);
     const total            = parseFloat(pedido.total);
-    const { comision, legado } = comisionDelPedido(pedido, subtotal);
+    const { comision, legado } = await comisionDelPedido(pedido, subtotal);
     const { comercianteShare, deliveryShare } = legado
       ? { comercianteShare: round2(subtotal - comision), deliveryShare: round2(pedido.costoEnvio || 0) }
       : calcularDistribucion({ subtotal, costoEnvio: pedido.costoEnvio, comision });
@@ -164,7 +165,7 @@ const distribuirRetiroOnline = async (pedido) => {
   const t = await sequelize.transaction();
   try {
     const subtotal         = parseFloat(pedido.subtotal);
-    const { comision, legado } = comisionDelPedido(pedido, subtotal);
+    const { comision, legado } = await comisionDelPedido(pedido, subtotal);
     const comercianteShare = legado ? round2(subtotal - comision) : round2(subtotal);
     const num              = pedido.numeroPedido;
     const pid              = pedido.id;
@@ -193,7 +194,7 @@ const distribuirRetiroEfectivo = async (pedido) => {
   const t = await sequelize.transaction();
   try {
     const subtotal      = parseFloat(pedido.subtotal);
-    const { comision }  = comisionDelPedido(pedido, subtotal);
+    const { comision }  = await comisionDelPedido(pedido, subtotal);
     const num           = pedido.numeroPedido;
     const pid           = pedido.id;
     const comercianteUserId = pedido.comercio.usuarioId;

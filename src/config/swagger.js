@@ -51,6 +51,9 @@ const options = {
             rating:       { type: 'number' },
             horarioApertura: { type: 'string' },
             horarioCierre:   { type: 'string' },
+            costoEnvio:      { type: 'number' },
+            comisionPorcentaje: { type: 'number', nullable: true, description: 'null = usa la comisión general de la plataforma' },
+            comisionPorcentajeEfectivo: { type: 'number', description: 'porcentaje que se aplica (propio o general)' },
           },
         },
         Producto: {

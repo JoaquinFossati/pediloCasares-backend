@@ -1,5 +1,18 @@
 const { Comercio, Categoria, Producto, VarianteProducto, User, Pedido } = require('../models');
 const { Op } = require('sequelize');
+const { obtenerComisionGlobal, resolverComisionPorcentaje } = require('../services/configuracion.service');
+
+// '' o null significa "heredar la comisión general de la plataforma".
+const normalizarComision = (valor) => {
+  if (valor === null || valor === undefined || valor === '') return null;
+  const n = Number(valor);
+  if (!Number.isFinite(n) || n < 0 || n > 100) {
+    const err = new Error('La comisión debe ser un número entre 0 y 100');
+    err.status = 400;
+    throw err;
+  }
+  return n;
+};
 
 const listar = async (req, res) => {
   try {
@@ -9,6 +22,10 @@ const listar = async (req, res) => {
       where,
       include: [{ model: User, as: 'propietario', attributes: ['id', 'nombre', 'email'] }],
       order: [['rating', 'DESC']],
+    });
+    const comisionGlobal = await obtenerComisionGlobal();
+    comercios.forEach((c) => {
+      c.setDataValue('comisionPorcentajeEfectivo', c.comisionPorcentaje ?? comisionGlobal);
     });
     res.json(comercios);
   } catch (err) {
@@ -33,6 +50,7 @@ const obtener = async (req, res) => {
       ],
     });
     if (!comercio) return res.status(404).json({ error: 'Comercio no encontrado' });
+    comercio.setDataValue('comisionPorcentajeEfectivo', await resolverComisionPorcentaje(comercio));
     res.json(comercio);
   } catch (err) {
     console.error(err);
@@ -49,12 +67,14 @@ const crear = async (req, res) => {
 
     const comercio = await Comercio.create({
       nombre, descripcion, direccion, latitud, longitud, telefono,
-      horarioApertura, horarioCierre, comisionPorcentaje, zonaCobertura, usuarioId,
+      horarioApertura, horarioCierre, comisionPorcentaje: normalizarComision(comisionPorcentaje),
+      zonaCobertura, usuarioId,
     });
+    comercio.setDataValue('comisionPorcentajeEfectivo', await resolverComisionPorcentaje(comercio));
     res.status(201).json(comercio);
   } catch (err) {
     console.error(err);
-    res.status(500).json({ error: 'Error al crear comercio' });
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'Error al crear comercio' });
   }
 };
 
@@ -74,13 +94,20 @@ const actualizar = async (req, res) => {
     const campos = req.user.rol === 'admin'
       ? [...camposComunes, ...camposSoloAdmin]
       : camposComunes;
-    campos.forEach(c => { if (req.body[c] !== undefined) comercio[c] = req.body[c]; });
+    campos.forEach(c => {
+      if (req.body[c] !== undefined) {
+        comercio[c] = c === 'comisionPorcentaje'
+          ? normalizarComision(req.body[c])
+          : req.body[c];
+      }
+    });
 
     await comercio.save();
+    comercio.setDataValue('comisionPorcentajeEfectivo', await resolverComisionPorcentaje(comercio));
     res.json(comercio);
   } catch (err) {
     console.error(err);
-    res.status(500).json({ error: 'Error al actualizar comercio' });
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'Error al actualizar comercio' });
   }
 };
 
