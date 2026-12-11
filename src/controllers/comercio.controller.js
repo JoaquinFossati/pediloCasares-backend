@@ -173,6 +173,34 @@ const eliminar = async (req, res) => {
   }
 };
 
+// Deja a todos los comercios heredando el costo de envío general.
+const resetearCostosEnvio = async (req, res) => {
+  try {
+    const [afectados] = await Comercio.update(
+      { costoEnvio: null },
+      { where: { costoEnvio: { [Op.not]: null } } }
+    );
+    res.json({ afectados });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Error al limpiar los costos de envío propios' });
+  }
+};
+
+// Deja a todos los comercios heredando la comisión general.
+const resetearComisiones = async (req, res) => {
+  try {
+    const [afectados] = await Comercio.update(
+      { comisionPorcentaje: null },
+      { where: { comisionPorcentaje: { [Op.not]: null } } }
+    );
+    res.json({ afectados });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Error al limpiar las comisiones propias' });
+  }
+};
+
 // Endpoint público: cantidad de comercios abiertos, deliverys en línea y clientes activos
 const stats = async (req, res) => {
   try {
@@ -190,4 +218,4 @@ const stats = async (req, res) => {
   }
 };
 
-module.exports = { listar, obtener, crear, actualizar, cambiarEstado, eliminar, stats };
+module.exports = { listar, obtener, crear, actualizar, cambiarEstado, eliminar, stats, resetearCostosEnvio, resetearComisiones };

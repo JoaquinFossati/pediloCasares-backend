@@ -95,6 +95,8 @@ const crearRules = [
 // Comercios
 router.get('/', comercioController.listar);
 router.get('/stats', comercioController.stats);          // público — debe ir ANTES de /:id
+router.patch('/reset/costos-envio', authenticate, authorize('admin'), comercioController.resetearCostosEnvio);
+router.patch('/reset/comisiones', authenticate, authorize('admin'), comercioController.resetearComisiones);
 router.get('/:id', comercioController.obtener);
 router.post('/', authenticate, authorize('admin', 'comerciante'), crearRules, validate, comercioController.crear);
 router.patch('/:id', authenticate, authorize('admin', 'comerciante'), comercioController.actualizar);
