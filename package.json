@@ -13,6 +13,7 @@
     "db:sync:dev": "node src/scripts/syncDevSchema.js",
     "db:seed": "node src/seeders/seed.js",
     "admin:password": "node src/scripts/setAdminPassword.js",
+    "qa:dinero": "node src/scripts/qaFlujoDinero.js",
     "test": "jest"
   },
   "keywords": [],
