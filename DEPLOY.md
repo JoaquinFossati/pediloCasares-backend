@@ -69,6 +69,31 @@ Estas ya corren automáticamente con `start:migrate`:
 
 Verificar estado: `npm run db:migrate:status`.
 
+### 1.6 Ensayo local contra una base limpia (recomendado)
+
+Antes de deployar, validá que las migraciones construyan el esquema completo
+desde cero (en desarrollo se usa `sequelize.sync`, así que una migración rota
+puede pasar desapercibida). Ejemplo con PostgreSQL local:
+
+```bash
+# 1. Crear una base descartable
+createdb pedilocasares_migtest
+
+# 2. Migrar desde cero (sin sync)
+DB_NAME=pedilocasares_migtest npm run db:migrate
+DB_NAME=pedilocasares_migtest npm run db:seed
+
+# 3. Arrancar como producción y verificar
+NODE_ENV=production DB_NAME=pedilocasares_migtest PORT=3100 node src/app.js
+
+# En otra terminal:
+curl http://127.0.0.1:3100/health
+QA_BASE_URL=http://127.0.0.1:3100 npm run qa:dinero
+```
+
+Si `qa:dinero` sale con código 0, el deploy tiene el esquema y la configuración
+esperados. Borrar la base de prueba al terminar.
+
 ---
 
 ## 2. Frontend / APK

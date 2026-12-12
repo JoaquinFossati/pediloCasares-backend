@@ -73,11 +73,12 @@ const getJson = async (path) => {
 
   if (fallos.length === 0) {
     console.log('\n✅ QA OK\n');
-    process.exit(0);
+    process.exitCode = 0;
+    return;
   }
-  console.log(`\n❌ QA con ${fallos.length} fallo(s)\n`);
-  process.exit(1);
+  console.error(`\n❌ QA con ${fallos.length} fallo(s)\n`);
+  process.exitCode = 1;
 })().catch((err) => {
   console.error(`\n❌ Error ejecutando QA: ${err.message}\n`);
-  process.exit(1);
+  process.exitCode = 1;
 });
