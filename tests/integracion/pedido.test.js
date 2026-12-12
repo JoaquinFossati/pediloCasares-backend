@@ -1,0 +1,365 @@
+/**
+ * Test de integración del ciclo de pedido y reparto de dinero.
+ *
+ * Levanta el backend real (proceso hijo) contra una base PostgreSQL dedicada
+ * (`pedilocasares_test`), que se recrea en cada corrida. No toca la base de
+ * desarrollo ni requiere MercadoPago: la confirmación de transferencias se hace
+ * con el endpoint manual del admin.
+ *
+ * Cubre:
+ *   1. delivery + transferencia: comercio cobra subtotal, delivery el envío y
+ *      el admin la comisión.
+ *   2. delivery + efectivo: el delivery rinde `total − envío` y el envío no se
+ *      le acredita online (lo cobró en mano).
+ *   3. retiro + efectivo: el comercio transfiere solo la comisión al admin.
+ *   4. cupón mayor a la comisión: el admin absorbe la diferencia.
+ *   5. efectivo sin saldo suficiente: el delivery no puede tomar el pedido.
+ *
+ * Uso: npm run test:integracion
+ */
+
+const path = require('path');
+const { spawn } = require('child_process');
+const { Client } = require('pg');
+
+require('dotenv').config({ path: path.resolve(__dirname, '..', '..', '.env') });
+
+// La base de test se define antes de cargar los modelos.
+const DB_TEST = process.env.DB_TEST_NAME || 'pedilocasares_test';
+if (!/_test$/.test(DB_TEST) || DB_TEST === process.env.DB_NAME) {
+  throw new Error(`Nombre de base de test inseguro: "${DB_TEST}". Debe terminar en _test.`);
+}
+process.env.DB_NAME = DB_TEST;
+process.env.NODE_ENV = 'test';
+
+const PORT = 3000 + (process.pid % 1000);
+const API = `http://127.0.0.1:${PORT}/api`;
+const RAIZ = path.resolve(__dirname, '..', '..');
+
+const HORAS = {};
+
+jest.setTimeout(120000);
+
+const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const crearBase = async () => {
+  const admin = new Client({
+    host: process.env.DB_HOST || 'localhost',
+    port: parseInt(process.env.DB_PORT) || 5432,
+    user: process.env.DB_USER || 'postgres',
+    password: process.env.DB_PASSWORD,
+    database: 'postgres',
+  });
+  await admin.connect();
+  await admin.query(
+    'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()',
+    [DB_TEST]
+  );
+  await admin.query(`DROP DATABASE IF EXISTS "${DB_TEST}"`);
+  await admin.query(`CREATE DATABASE "${DB_TEST}"`);
+  await admin.end();
+};
+
+const crearFixtures = async (models) => {
+  const { User, Comercio, Producto, Cupon } = models;
+
+  HORAS.admin = await User.create({
+    email: 'admin@test.local', password: 'test1234', nombre: 'Admin',
+    telefono: '2390000001', rol: 'admin',
+  });
+  HORAS.cliente = await User.create({
+    email: 'cliente@test.local', password: 'test1234', nombre: 'Cliente',
+    telefono: '2390000002', rol: 'cliente',
+  });
+  HORAS.comerciante = await User.create({
+    email: 'comercio@test.local', password: 'test1234', nombre: 'Comerciante',
+    telefono: '2390000003', rol: 'comerciante',
+  });
+  HORAS.delivery = await User.create({
+    email: 'delivery@test.local', password: 'test1234', nombre: 'Delivery',
+    telefono: '2390000004', rol: 'delivery',
+  });
+
+  HORAS.comercio = await Comercio.create({
+    nombre: 'Comercio Test',
+    direccion: 'Calle Falsa 123',
+    usuarioId: HORAS.comerciante.id,
+    estado: 'abierto',
+    tipo: 'Comida',
+    latitud: null,
+    longitud: null,
+    costoEnvio: null,          // hereda el global (50)
+    comisionPorcentaje: null,  // hereda el global (2%)
+  });
+
+  HORAS.producto = await Producto.create({
+    comercioId: HORAS.comercio.id,
+    nombre: 'Producto Test',
+    precio: 1000,
+    disponible: true,
+  });
+
+  HORAS.cupon = await Cupon.create({
+    comercioId: HORAS.comercio.id,
+    codigo: 'GRATIS',
+    descripcion: 'Cupón de prueba',
+    tipo: 'porcentaje',
+    valor: 100,
+    minimoCompra: 0,
+    usosActuales: 0,
+    activo: true,
+  });
+};
+
+const api = async (metodo, ruta, { token, body } = {}) => {
+  const res = await fetch(`${API}${ruta}`, {
+    method: metodo,
+    headers: {
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const texto = await res.text();
+  let data;
+  try { data = JSON.parse(texto); } catch { data = texto; }
+  if (!res.ok) {
+    const err = new Error(`${metodo} ${ruta} → ${res.status}: ${texto}`);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+};
+
+const login = async (email) => {
+  const data = await api('POST', '/auth/login', { body: { email, password: 'test1234' } });
+  return data.accessToken;
+};
+
+const tokens = {};
+
+const saldo = async (models, usuario) => {
+  const u = await models.User.findByPk(usuario.id);
+  return parseFloat(u.saldo);
+};
+
+const totalMovimientos = async (models, usuario, pedidoId, concepto) => {
+  return models.MovimientoWallet.count({
+    where: { usuarioId: usuario.id, pedidoId, ...(concepto ? { concepto } : {}) },
+  });
+};
+
+const crearPedido = (body) => api('POST', '/pedidos', {
+  token: tokens.cliente,
+  body: {
+    comercioId: HORAS.comercio.id,
+    items: [{ productoId: HORAS.producto.id, cantidad: 2 }],
+    direccionEntrega: 'Av. Test 456',
+    metodoPago: 'transferencia',
+    billetera: 'mercadopago',
+    ...body,
+  },
+});
+
+const prepararYListo = async (pedidoId) => {
+  await api('PATCH', `/pedidos/${pedidoId}/estado`, { token: tokens.comerciante, body: { estado: 'preparando' } });
+  await api('PATCH', `/pedidos/${pedidoId}/estado`, { token: tokens.comerciante, body: { estado: 'listo' } });
+};
+
+const entregarDelivery = async (models, pedidoId) => {
+  await api('POST', `/pedidos/${pedidoId}/aceptar`, { token: tokens.delivery });
+  const p = await models.Pedido.findByPk(pedidoId);
+  await api('POST', `/pedidos/${pedidoId}/confirmar-retiro`, {
+    token: tokens.delivery,
+    body: { codigo: p.codigoRetiro },
+  });
+  await api('POST', `/pedidos/${pedidoId}/confirmar-entrega`, {
+    token: tokens.delivery,
+    body: { codigo: p.codigoEntrega },
+  });
+};
+
+let servidor;
+let models;
+let sequelize;
+
+const esperarServidor = async () => {
+  for (let i = 0; i < 120; i++) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${PORT}/health`);
+      if (res.ok) return;
+    } catch {
+      // todavía arrancando
+    }
+    await dormir(250);
+  }
+  throw new Error('El backend de test no arrancó a tiempo');
+};
+
+beforeAll(async () => {
+  await crearBase();
+
+  models = require('../../src/models');
+  sequelize = require('../../src/config/database');
+  await sequelize.sync({ force: true });
+  await crearFixtures(models);
+
+  let log = '';
+  servidor = spawn(process.execPath, ['src/app.js'], {
+    cwd: RAIZ,
+    env: {
+      ...process.env,
+      DB_NAME: DB_TEST,
+      NODE_ENV: 'test',
+      PORT: String(PORT),
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  servidor.stdout.on('data', (d) => { log += d.toString(); });
+  servidor.stderr.on('data', (d) => { log += d.toString(); });
+  servidor.on('exit', (codigo) => {
+    if (codigo !== null && codigo !== 0) console.error(`[test] backend salió con ${codigo}:\n${log}`);
+  });
+
+  try {
+    await esperarServidor();
+  } catch (err) {
+    throw new Error(`${err.message}\n--- logs ---\n${log}`);
+  }
+
+  tokens.admin = await login('admin@test.local');
+  tokens.cliente = await login('cliente@test.local');
+  tokens.comerciante = await login('comercio@test.local');
+  tokens.delivery = await login('delivery@test.local');
+});
+
+afterAll(async () => {
+  if (servidor && servidor.exitCode === null) {
+    servidor.kill();
+    await Promise.race([
+      new Promise((r) => servidor.once('exit', r)),
+      dormir(5000),
+    ]);
+  }
+  if (sequelize) await sequelize.close();
+});
+
+describe('ciclo de pedido y reparto de dinero', () => {
+  test('delivery + transferencia: comercio cobra subtotal, delivery el envío y admin la comisión', async () => {
+    const pedido = await crearPedido({ tipoEntrega: 'delivery' });
+
+    // subtotal 2000 + envío 50 + comisión 40
+    expect(parseFloat(pedido.subtotal)).toBe(2000);
+    expect(parseFloat(pedido.costoEnvio)).toBe(50);
+    expect(parseFloat(pedido.comision)).toBe(40);
+    expect(parseFloat(pedido.total)).toBe(2090);
+    expect(pedido.pagoEstado).toBe('pendiente');
+
+    await api('PATCH', `/pagos/${pedido.id}/confirmar`, { token: tokens.admin });
+    expect(await saldo(models, HORAS.admin)).toBe(2090);
+
+    await prepararYListo(pedido.id);
+    await entregarDelivery(models, pedido.id);
+
+    const final = await models.Pedido.findByPk(pedido.id);
+    expect(final.estado).toBe('entregado');
+    expect(final.pagoEstado).toBe('pagado');
+    expect(final.pagoAcreditadoAdmin).toBe(true);
+    expect(final.pagoDistribuido).toBe(true);
+
+    expect(await saldo(models, HORAS.comerciante)).toBe(2000);
+    expect(await saldo(models, HORAS.delivery)).toBe(50);
+    expect(await saldo(models, HORAS.admin)).toBe(40);
+
+    // Un segundo reparto debe rechazarse (idempotencia).
+    const err = await api('POST', `/pedidos/${pedido.id}/redistribuir`, { token: tokens.admin })
+      .then(() => null).catch((e) => e);
+    expect(err?.status).toBe(409);
+  });
+
+  test('delivery + efectivo: el delivery rinde total − envío y no cobra el envío online', async () => {
+    await models.User.update({ saldo: 5000 }, { where: { id: HORAS.delivery.id } });
+
+    const pedido = await crearPedido({ tipoEntrega: 'delivery', metodoPago: 'efectivo', billetera: null });
+    expect(pedido.pagoEstado).toBeNull();
+    expect(parseFloat(pedido.total)).toBe(2090);
+
+    await prepararYListo(pedido.id);
+    await entregarDelivery(models, pedido.id);
+
+    // Rindió 2090 − 50 = 2040. El envío quedó en su bolsillo, no en la wallet.
+    expect(await saldo(models, HORAS.delivery)).toBe(5000 - 2040);
+    expect(await saldo(models, HORAS.admin)).toBe(40 + 2040 - 2000);
+    expect(await saldo(models, HORAS.comerciante)).toBe(2000 + 2000);
+
+    expect(await totalMovimientos(models, HORAS.delivery, pedido.id, 'efectivo_cobrado')).toBe(1);
+    expect(await totalMovimientos(models, HORAS.delivery, pedido.id, 'delivery')).toBe(0);
+  });
+
+  test('retiro + efectivo: el comercio rinde solo la comisión al admin', async () => {
+    const pedido = await crearPedido({
+      tipoEntrega: 'retiro',
+      metodoPago: 'efectivo',
+      billetera: null,
+      direccionEntrega: 'Retiro en el local',
+    });
+    expect(parseFloat(pedido.costoEnvio)).toBe(0);
+    expect(parseFloat(pedido.total)).toBe(2040);
+
+    await prepararYListo(pedido.id);
+    await api('PATCH', `/pedidos/${pedido.id}/estado`, {
+      token: tokens.comerciante,
+      body: { estado: 'entregado', codigoVerificacion: pedido.codigoEntrega },
+    });
+
+    expect(await saldo(models, HORAS.comerciante)).toBe(4000 - 40);
+    expect(await saldo(models, HORAS.admin)).toBe(80 + 40);
+    expect(await saldo(models, HORAS.delivery)).toBe(2960);
+
+    const final = await models.Pedido.findByPk(pedido.id);
+    expect(final.pagoDistribuido).toBe(true);
+  });
+
+  test('cupón mayor a la comisión: el admin absorbe la diferencia', async () => {
+    const pedido = await crearPedido({ tipoEntrega: 'delivery', cuponCodigo: 'GRATIS' });
+
+    // descuento 2000 (100%), total = 2000 + 50 + 40 − 2000 = 90
+    expect(parseFloat(pedido.descuento)).toBe(2000);
+    expect(parseFloat(pedido.total)).toBe(90);
+
+    await api('PATCH', `/pagos/${pedido.id}/confirmar`, { token: tokens.admin });
+    expect(await saldo(models, HORAS.admin)).toBe(120 + 90);
+
+    await prepararYListo(pedido.id);
+    await entregarDelivery(models, pedido.id);
+
+    // Recibió 90 y pagó 2000 + 50: pierde 1960 en este pedido.
+    expect(await saldo(models, HORAS.admin)).toBe(-1840);
+    expect(await saldo(models, HORAS.comerciante)).toBe(5960);
+    expect(await saldo(models, HORAS.delivery)).toBe(3010);
+
+    // El contador de usos se incrementa fuera de la transacción.
+    let usos = 0;
+    for (let i = 0; i < 20 && usos !== 1; i++) {
+      await dormir(100);
+      await HORAS.cupon.reload();
+      usos = HORAS.cupon.usosActuales;
+    }
+    expect(usos).toBe(1);
+  });
+
+  test('efectivo sin saldo suficiente: el delivery no puede tomar el pedido', async () => {
+    await models.User.update({ saldo: 0 }, { where: { id: HORAS.delivery.id } });
+
+    const pedido = await crearPedido({ tipoEntrega: 'delivery', metodoPago: 'efectivo', billetera: null });
+    await prepararYListo(pedido.id);
+
+    const err = await api('POST', `/pedidos/${pedido.id}/aceptar`, { token: tokens.delivery })
+      .then(() => null).catch((e) => e);
+    expect(err?.status).toBe(400);
+    expect(String(err.message)).toContain('Saldo Insuficiente');
+
+    const final = await models.Pedido.findByPk(pedido.id);
+    expect(final.deliveryId).toBeNull();
+  });
+});

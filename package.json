@@ -14,7 +14,8 @@
     "db:seed": "node src/seeders/seed.js",
     "admin:password": "node src/scripts/setAdminPassword.js",
     "qa:dinero": "node src/scripts/qaFlujoDinero.js",
-    "test": "jest"
+    "test": "jest",
+    "test:integracion": "node src/scripts/runIntegracion.js"
   },
   "keywords": [],
   "author": "",
@@ -55,6 +56,10 @@
     "testEnvironment": "node",
     "testMatch": [
       "**/tests/**/*.test.js"
+    ],
+    "testPathIgnorePatterns": [
+      "/node_modules/",
+      "/tests/integracion/"
     ]
   }
 }

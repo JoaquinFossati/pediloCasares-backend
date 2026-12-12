@@ -129,6 +129,18 @@ toma la URL de `PROD_URL` / `EXPO_PUBLIC_API_URL`, no Metro.
 
 ## 3. QA post-deploy
 
+### 3.0 Regresión local antes de deployar
+
+```bash
+cd backend
+npm test                    # 76 unitarios
+npm run test:integracion    # 5 E2E: ciclos de pedido y reparto de dinero
+```
+
+El test de integración recrea la base `pedilocasares_test`, levanta el backend
+en un puerto libre y verifica los saldos de admin, comercio y delivery en los
+cuatro ciclos de dinero. Requiere PostgreSQL local.
+
 ### 3.1 Smoke automático (solo lectura, seguro en prod) 👤
 
 ```bash
