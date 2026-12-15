@@ -1,4 +1,4 @@
-﻿services:
+services:
   - type: web
     name: pedilocasares-backend
     runtime: node
@@ -10,9 +10,7 @@
       - key: NODE_ENV
         value: production
       - key: DATABASE_URL
-        fromDatabase:
-          name: pedilocasares-db
-          property: connectionString
+        sync: false
       - key: JWT_SECRET
         generateValue: true
       - key: BCRYPT_SALT_ROUNDS
@@ -55,9 +53,3 @@
         sync: false
       - key: CUENTA_BANCO
         sync: false
-
-databases:
-  - name: pedilocasares-db
-    plan: free
-    databaseName: pedilocasares
-    user: pedilocasares
