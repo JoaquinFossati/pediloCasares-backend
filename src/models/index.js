@@ -14,6 +14,7 @@ const Cupon = require('./Cupon');
 const AdminSocio = require('./AdminSocio');
 const RecargaBilletera = require('./RecargaBilletera');
 const Configuracion = require('./Configuracion');
+const ReporteResena = require('./ReporteResena');
 
 // User → Comercio
 User.hasMany(Comercio, { foreignKey: 'usuarioId', as: 'comercios' });
@@ -95,4 +96,12 @@ Cupon.belongsTo(Comercio, { foreignKey: 'comercioId', as: 'comercio' });
 Pedido.belongsTo(Cupon, { foreignKey: 'cuponId', as: 'cupon' });
 Cupon.hasMany(Pedido, { foreignKey: 'cuponId', as: 'pedidos' });
 
-module.exports = { User, Comercio, Categoria, Producto, VarianteProducto, Pedido, DetallePedido, Direccion, Transaccion, Mensaje, MovimientoWallet, Notificacion, Cupon, AdminSocio, RecargaBilletera, Configuracion };
+
+// ReporteResena
+ReporteResena.belongsTo(Pedido, { foreignKey: 'pedidoId', as: 'pedido' });
+Pedido.hasMany(ReporteResena, { foreignKey: 'pedidoId', as: 'reportesResena' });
+ReporteResena.belongsTo(Comercio, { foreignKey: 'comercioId', as: 'comercio' });
+Comercio.hasMany(ReporteResena, { foreignKey: 'comercioId', as: 'reportesResena' });
+ReporteResena.belongsTo(User, { foreignKey: 'reportadoPorId', as: 'reportadoPor' });
+ReporteResena.belongsTo(User, { foreignKey: 'resueltoPorId', as: 'resueltoPor' });
+module.exports = { User, Comercio, Categoria, Producto, VarianteProducto, Pedido, DetallePedido, Direccion, Transaccion, Mensaje, MovimientoWallet, Notificacion, Cupon, AdminSocio, RecargaBilletera, Configuracion, ReporteResena };

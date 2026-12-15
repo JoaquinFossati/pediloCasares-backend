@@ -779,18 +779,33 @@ const pedidosDisponibles = async (req, res) => {
   }
 };
 
-// Historial de pedidos del comercio propio (entregado/cancelado) con filtro de fecha y totales
-const historialComercio = async (req, res) => {
+// Historial global para admin con filtros
+const historialAdmin = async (req, res) => {
   try {
-    const comercio = await Comercio.findOne({ where: { usuarioId: req.user.id } });
-    if (!comercio) return res.status(404).json({ error: 'Comercio no encontrado' });
+    const { desde, hasta, estado, comercioId, clienteId, deliveryId, q, limit = 100, offset = 0 } = req.query;
 
-    const { desde, hasta, limit = 50, offset = 0 } = req.query;
-
-    const where = {
-      comercioId: comercio.id,
-      estado: { [Op.in]: ['entregado', 'cancelado'] },
-    };
+    const where = {};
+    if (estado) {
+      const estados = String(estado).split(',').map(s => s.trim()).filter(Boolean);
+      where.estado = estados.length === 1 ? estados[0] : { [Op.in]: estados };
+    }
+    if (comercioId) where.comercioId = comercioId;
+    if (clienteId) where.clienteId = clienteId;
+    if (deliveryId) where.deliveryId = deliveryId;
+    if (q && String(q).trim()) {
+      const term = `%${String(q).trim()}%`;
+      const or = [{ numeroPedido: { [Op.iLike]: term } }];
+      // buscarEn=cliente,comercio,delivery (toggles). Si no viene, busca en todos.
+      const scope = req.query.buscarEn ? String(req.query.buscarEn).split(',').map(s => s.trim()).filter(Boolean) : [];
+      const tieneScope = scope.length > 0;
+      const enCliente = tieneScope ? scope.includes('cliente') : true;
+      const enComercio = tieneScope ? scope.includes('comercio') : true;
+      const enDelivery = tieneScope ? scope.includes('delivery') : true;
+      if (enCliente) or.push({ '$cliente.nombre$': { [Op.iLike]: term } });
+      if (enComercio) or.push({ '$comercio.nombre$': { [Op.iLike]: term } });
+      if (enDelivery) or.push({ '$delivery.nombre$': { [Op.iLike]: term } });
+      where[Op.or] = or;
+    }
 
     if (desde || hasta) {
       where.createdAt = {};
@@ -806,14 +821,82 @@ const historialComercio = async (req, res) => {
       where,
       include: [
         { model: DetallePedido, as: 'detalles' },
-        { model: User, as: 'cliente', attributes: ['id', 'nombre'] },
+        { model: User, as: 'cliente', attributes: ['id', 'nombre', 'telefono', 'email'] },
+        { model: Comercio, as: 'comercio', attributes: ['id', 'nombre'] },
+        { model: User, as: 'delivery', attributes: ['id', 'nombre', 'telefono'] },
       ],
       order: [['createdAt', 'DESC']],
       limit: parseInt(limit),
       offset: parseInt(offset),
+      distinct: true,
+      subQuery: false,
     });
 
-    // El comerciante cobra el subtotal: el envío es del delivery y la comisión del admin.
+    const totalVentas = pedidos
+      .filter(p => p.estado === 'entregado')
+      .reduce((sum, p) => sum + parseFloat(p.total || 0), 0);
+
+    res.json({ pedidos, count, totalVentas });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Error al obtener historial' });
+  }
+};
+
+const historialComercio = async (req, res) => {
+  try {
+    const comercio = await Comercio.findOne({ where: { usuarioId: req.user.id } });
+    if (!comercio) return res.status(404).json({ error: 'Comercio no encontrado' });
+
+    const { desde, hasta, estado, clienteId, deliveryId, q, limit = 100, offset = 0 } = req.query;
+
+    const where = { comercioId: comercio.id };
+    if (estado) {
+      const estados = String(estado).split(',').map(s => s.trim()).filter(Boolean);
+      where.estado = estados.length === 1 ? estados[0] : { [Op.in]: estados };
+    } else {
+      where.estado = { [Op.in]: ['entregado', 'cancelado'] };
+    }
+    if (clienteId) where.clienteId = clienteId;
+    if (deliveryId) where.deliveryId = deliveryId;
+    if (q && String(q).trim()) {
+      const term = `%${String(q).trim()}%`;
+      const or = [{ numeroPedido: { [Op.iLike]: term } }];
+      // buscarEn=cliente,delivery (toggles). Si no viene, busca en todos.
+      const scope = req.query.buscarEn ? String(req.query.buscarEn).split(',').map(s => s.trim()).filter(Boolean) : [];
+      const tieneScope = scope.length > 0;
+      const enCliente = tieneScope ? scope.includes('cliente') : true;
+      const enDelivery = tieneScope ? scope.includes('delivery') : true;
+      if (enCliente) or.push({ '$cliente.nombre$': { [Op.iLike]: term } });
+      if (enDelivery) or.push({ '$delivery.nombre$': { [Op.iLike]: term } });
+      where[Op.or] = or;
+    }
+
+    if (desde || hasta) {
+      where.createdAt = {};
+      if (desde) where.createdAt[Op.gte] = new Date(desde);
+      if (hasta) {
+        const hastaFin = new Date(hasta);
+        hastaFin.setHours(23, 59, 59, 999);
+        where.createdAt[Op.lte] = hastaFin;
+      }
+    }
+
+    const { rows: pedidos, count } = await Pedido.findAndCountAll({
+      where,
+      include: [
+        { model: DetallePedido, as: 'detalles' },
+        { model: User, as: 'cliente', attributes: ['id', 'nombre', 'telefono'] },
+        { model: User, as: 'delivery', attributes: ['id', 'nombre', 'telefono'] },
+      ],
+      order: [['createdAt', 'DESC']],
+      limit: parseInt(limit),
+      offset: parseInt(offset),
+      distinct: true,
+      subQuery: false,
+    });
+
+    // El comerciante cobra el subtotal: el envio es del delivery y la comision del admin.
     const totalVentas = pedidos
       .filter(p => p.estado === 'entregado')
       .reduce((sum, p) => sum + parseFloat(p.subtotal || p.total || 0), 0);
@@ -825,7 +908,6 @@ const historialComercio = async (req, res) => {
   }
 };
 
-// Pedidos activos del comercio propio (sin necesitar comercioId en URL)
 const activosComercio = async (req, res) => {
   try {
     const comercio = await Comercio.findOne({ where: { usuarioId: req.user.id } });
@@ -1052,6 +1134,7 @@ module.exports = {
   listarPedidosComercio,
   listarPedidosDelivery,
   activosComercio,
+  historialAdmin,
   historialComercio,
   cambiarEstado,
   aceptarDelivery,

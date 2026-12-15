@@ -97,6 +97,10 @@ router.get('/', comercioController.listar);
 router.get('/stats', comercioController.stats);          // público — debe ir ANTES de /:id
 router.patch('/reset/costos-envio', authenticate, authorize('admin'), comercioController.resetearCostosEnvio);
 router.patch('/reset/comisiones', authenticate, authorize('admin'), comercioController.resetearComisiones);
+router.get('/:id/calificaciones', comercioController.calificaciones);
+router.post('/resenas/:pedidoId/reportar', authenticate, authorize('comerciante'), comercioController.reportarResena);
+router.get('/admin/resenas/reportes', authenticate, authorize('admin'), comercioController.listarReportesResenas);
+router.patch('/admin/resenas/reportes/:id/resolver', authenticate, authorize('admin'), comercioController.resolverReporteResena);
 router.get('/:id', comercioController.obtener);
 router.post('/', authenticate, authorize('admin', 'comerciante'), crearRules, validate, comercioController.crear);
 router.patch('/:id', authenticate, authorize('admin', 'comerciante'), comercioController.actualizar);

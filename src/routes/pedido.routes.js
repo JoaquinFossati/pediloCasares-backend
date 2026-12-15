@@ -109,6 +109,7 @@ router.get('/mis-entregas', authenticate, authorize('delivery'), pedidoControlle
 router.get('/activos-comercio', authenticate, authorize('comerciante', 'admin'), pedidoController.activosComercio);
 
 // Historial de pedidos del comercio propio
+router.get('/admin/historial', authenticate, authorize('admin'), pedidoController.historialAdmin);
 router.get('/historial-comercio', authenticate, authorize('comerciante', 'admin'), pedidoController.historialComercio);
 
 // Pedidos de un comercio
