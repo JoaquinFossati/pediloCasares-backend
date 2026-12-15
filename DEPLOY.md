@@ -7,7 +7,20 @@ dinero quedó sano. Los pasos marcados con 👤 requieren tus cuentas/credencial
 
 ## 1. Backend en Railway
 
-### 1.1 Proyecto y base de datos
+> **Estado actual:** Railway trial vencido (deploy bloqueado por facturación). Alternativa lista: Render (blueprint `backend/render.yaml`) o cualquier host con Docker (`backend/Dockerfile`). Los pasos de variables/migraciones aplican igual.
+
+### 1.1 Opción A — Render (alternativa recomendada, free tier)
+
+1. Crear cuenta en [Render](https://render.com) y conectar el repo `pediloCasares-backend` (rama `main`).
+2. New -> Blueprint, apuntar al repo (usa `backend/render.yaml`). Crea el web service + Postgres y corre `npm run start:migrate`.
+3. Cargar las variables marcadas `sync: false` (MP, Cloudinary, SMTP, cuenta, BASE_URL/ALLOWED_ORIGINS con la URL real de Render).
+4. Verificar `https://TU-BACKEND.onrender.com/health`.
+
+> Nota: el plan free de Render "duerme" el servicio tras inactividad (primer request tarda ~1 min) y la Postgres free tiene límites; alcanza para pruebas/MVP.
+
+### 1.1b Opción B — Railway
+
+### 1.1 Proyecto y base de datos (Railway)
 
 1. Crear un proyecto en Railway y agregar el plugin **PostgreSQL**.
 2. Conectar el repo `pediloCasares-backend` (rama `main`).
@@ -66,6 +79,7 @@ Estas ya corren automáticamente con `start:migrate`:
 - `20261211000000-comision-cliente.js`
 - `20261212000000-configuracion-comision-global.js`
 - `20261213000000-configuracion-costo-envio-global.js`
+- `20261214000000-create-reportes-resenas.js` (reportes/moderación de reseñas)
 
 Verificar estado: `npm run db:migrate:status`.
 
