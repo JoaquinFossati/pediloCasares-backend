@@ -2,6 +2,7 @@
   - type: web
     name: pedilocasares-backend
     runtime: node
+    rootDir: backend
     plan: free
     buildCommand: npm install
     startCommand: npm run start:migrate
