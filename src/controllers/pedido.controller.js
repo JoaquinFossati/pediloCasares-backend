@@ -681,6 +681,18 @@ const confirmarRetiro = async (req, res) => {
       data:    { pedidoId: pedido.id },
     }).catch(console.error);
 
+    // Avisar al comerciante que el repartidor retiró el pedido
+    const comercioRetiro = await Comercio.findByPk(pedido.comercioId, { attributes: ['usuarioId'] });
+    if (comercioRetiro?.usuarioId) {
+      crearNotificacion(comercioRetiro.usuarioId, {
+        tipo:    'pedido',
+        emoji:   '🛵',
+        titulo:  'Pedido retirado por el delivery',
+        mensaje: `El repartidor retiró el pedido #${pedido.numeroPedido} y ya va hacia el cliente.`,
+        data:    { pedidoId: pedido.id },
+      }).catch(console.error);
+    }
+
     res.json({ id: pedido.id, estado: 'en_entrega' });
   } catch (err) {
     console.error(err);

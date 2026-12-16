@@ -106,6 +106,15 @@ const ajuste = async (req, res) => {
     const saldoNuevo = await mover(usuarioId, parseFloat(monto), 'ajuste', descripcion, null, t);
     await t.commit();
 
+    const montoNum = parseFloat(monto) || 0;
+    crearNotificacion(usuarioId, {
+      tipo: 'billetera',
+      emoji: '⚖️',
+      titulo: 'Ajuste en tu billetera',
+      mensaje: `${descripcion} (${montoNum >= 0 ? '+' : '-'}$${Math.abs(montoNum).toLocaleString('es-AR')})`,
+      data: { screen: 'Billetera' },
+    }).catch(console.error);
+
     res.json({ saldoNuevo, mensaje: `Ajuste de $${monto} aplicado a ${usuario.nombre}` });
   } catch (err) {
     await t.rollback();
