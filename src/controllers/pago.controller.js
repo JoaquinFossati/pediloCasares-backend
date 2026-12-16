@@ -1,7 +1,7 @@
 const { Preference, Payment } = require('mercadopago');
 const { Pedido } = require('../models');
 const { getIO } = require('../config/socketInstance');
-const { acreditarPagoAdmin } = require('../services/wallet.service');
+const { acreditarPagoAdmin, acreditarPagoAdicionalAdmin } = require('../services/wallet.service');
 const { acreditarRecarga } = require('../services/recarga.service');
 const { getMPClient } = require('../utils/mpClient');
 const { validarFirmaMP } = require('../utils/mercadoPago');
@@ -212,9 +212,10 @@ const informarTransferencia = async (req, res) => {
       return res.json({ ok: true, pagoEstado: 'pagado' });
     }
 
-    if (pedido.pagoEstado !== 'informado') {
-      await pedido.update({ pagoEstado: 'informado' });
-    }
+    await pedido.update({
+      pagoEstado: 'informado',
+      montoInformado: parseFloat(pedido.total) || 0,
+    });
 
     const io = getIO();
     if (io) {
@@ -258,15 +259,31 @@ const confirmarManual = async (req, res) => {
     if (pedido.metodoPago === 'efectivo')   return res.status(400).json({ error: 'El pago en efectivo no necesita confirmación' });
     if (pedido.pagoEstado === 'pagado')     return res.status(400).json({ error: 'El pago ya fue confirmado' });
 
-    await pedido.update({ pagoEstado: 'pagado' });
+    const totalActual = parseFloat(pedido.total) || 0;
+    const montoPagadoPrevio = parseFloat(pedido.montoPagado) || 0;
 
-    // Acreditar el total al admin (standby) — el dinero ya está en la cuenta bancaria
+    // Acreditar en standby al admin:
+    // - primer pago: el total completo
+    // - pago adicional por edición: solo la diferencia que todavía no estaba acreditada
     try {
-      await acreditarPagoAdmin(pedido); // idempotente via pagoAcreditadoAdmin flag
+      if (pedido.pagoAcreditadoAdmin) {
+        const diferencia = Math.round((totalActual - montoPagadoPrevio) * 100) / 100;
+        if (diferencia > 0) {
+          await acreditarPagoAdicionalAdmin(pedido, diferencia);
+        }
+      } else {
+        await acreditarPagoAdmin(pedido);
+      }
     } catch (walletErr) {
       console.error('[pago] Error al acreditar pago en wallet:', walletErr.message);
       // No bloqueamos la respuesta: el pago ya fue confirmado; admin puede redistribuir manualmente
     }
+
+    await pedido.update({
+      pagoEstado: 'pagado',
+      montoPagado: totalActual,
+      montoInformado: totalActual,
+    });
 
     const io = getIO();
     if (io) {

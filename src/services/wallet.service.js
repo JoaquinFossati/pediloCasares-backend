@@ -82,12 +82,41 @@ const acreditarPagoAdmin = async (pedido) => {
       t
     );
 
-    await pedido.update({ pagoAcreditadoAdmin: true }, { transaction: t });
+    await pedido.update({
+      pagoAcreditadoAdmin: true,
+      montoPagado: parseFloat(pedido.total) || 0,
+      montoInformado: parseFloat(pedido.total) || 0,
+    }, { transaction: t });
 
     await t.commit();
   } catch (err) {
     await t.rollback();
     console.error('[wallet] Error al acreditar pago al admin:', err.message);
+    throw err;
+  }
+};
+
+/**
+ * Acredita al admin un pago adicional (diferencia por edición de pedido).
+ * El saldo queda en standby hasta que el pedido se entregue.
+ */
+const acreditarPagoAdicionalAdmin = async (pedido, monto) => {
+  if (!monto || monto <= 0) return;
+  const t = await sequelize.transaction();
+  try {
+    const admin = await getAdmin(t);
+    await mover(
+      admin.id,
+      +round2(monto),
+      'pago_recibido',
+      `Pago adicional pedido #${pedido.numeroPedido}`,
+      pedido.id,
+      t
+    );
+    await t.commit();
+  } catch (err) {
+    await t.rollback();
+    console.error('[wallet] Error al acreditar pago adicional al admin:', err.message);
     throw err;
   }
 };
@@ -218,4 +247,4 @@ const distribuirRetiroEfectivo = async (pedido) => {
   }
 };
 
-module.exports = { acreditarPagoAdmin, distribuirPedido, distribuirRetiroOnline, distribuirRetiroEfectivo, mover };
+module.exports = { acreditarPagoAdmin, acreditarPagoAdicionalAdmin, distribuirPedido, distribuirRetiroOnline, distribuirRetiroEfectivo, mover };

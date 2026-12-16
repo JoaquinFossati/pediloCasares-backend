@@ -130,6 +130,8 @@ router.post('/:id/confirmar-entrega', authenticate, authorize('delivery'), pedid
 router.post('/:id/liberar', authenticate, authorize('delivery'), pedidoController.liberarPedido);
 router.post('/:id/calificar', authenticate, authorize('cliente'), pedidoController.calificar);
 router.post('/:id/alertar-llegada', authenticate, authorize('delivery'), pedidoController.alertarLlegada);
+router.post('/:id/avisar-pago', authenticate, authorize('comerciante', 'admin'), pedidoController.avisarPagoPendiente);
+router.post('/:id/reembolso-resuelto', authenticate, authorize('admin'), pedidoController.marcarReembolsoResuelto);
 router.put('/:id/items', authenticate, authorize('cliente'), body('items').isArray({ min: 1 }), validate, pedidoController.editarItems);
 
 module.exports = router;

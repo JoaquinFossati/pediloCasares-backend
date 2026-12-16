@@ -7,6 +7,8 @@ const { crearNotificacion } = require('../services/notificacion.service');
 const { calcularComision, calcularTotalPedido, calcularEfectivoARendir } = require('../utils/money');
 const { resolverComisionPorcentaje, resolverCostoEnvio } = require('../services/configuracion.service');
 
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
 const generarCodigo = () => String(Math.floor(1000 + Math.random() * 9000));
 
 const haversineMetros = (lat1, lon1, lat2, lon2) => {
@@ -406,6 +408,19 @@ const cambiarEstado = async (req, res) => {
     if (rol === 'cliente' && pedido.clienteId !== userId) {
       await t.rollback();
       return res.status(403).json({ error: 'Este pedido no es tuyo' });
+    }
+
+    // Retiro por transferencia: no se puede entregar sin el pago confirmado
+    if (
+      estado === 'entregado' &&
+      pedido.tipoEntrega === 'retiro' &&
+      pedido.metodoPago === 'transferencia' &&
+      pedido.pagoEstado !== 'pagado'
+    ) {
+      await t.rollback();
+      return res.status(400).json({
+        error: 'El pago aún no fue confirmado. Confirmá la transferencia antes de marcar el retiro como entregado.',
+      });
     }
 
     const updates = { estado };
@@ -1011,6 +1026,10 @@ const editarItems = async (req, res) => {
     }
 
     const comercio = pedido.comercio;
+    const detallesPrevios = await DetallePedido.findAll({
+      where: { pedidoId: pedido.id },
+      transaction: t,
+    });
 
     // Recalcular con los nuevos items
     let subtotal = 0;
@@ -1023,17 +1042,23 @@ const editarItems = async (req, res) => {
         await t.rollback();
         return res.status(400).json({ error: `Producto ${item.productoId} no disponible` });
       }
-      const itemSubtotal = parseFloat(producto.precio) * item.cantidad;
-      subtotal += itemSubtotal;
+      const existente = detallesPrevios.find(d => d.productoId === producto.id);
+      const usaPrecioEspecial = producto.precioVariable || producto.vendePorPeso || producto.tieneVariantes;
+      const precioUnitario = (usaPrecioEspecial && existente)
+        ? parseFloat(existente.precioUnitario)
+        : parseFloat(producto.precio);
+      const cantidad = Number(item.cantidad) || 0;
+      const itemSubtotal = round2(precioUnitario * cantidad);
+      subtotal = round2(subtotal + itemSubtotal);
       detallesData.push({
         pedidoId: pedido.id,
         productoId: producto.id,
         nombreProducto: producto.nombre,
-        cantidad: item.cantidad,
-        precioUnitario: producto.precio,
+        cantidad,
+        precioUnitario,
         subtotal: itemSubtotal,
         tiempoPreparacion: producto.tiempoPreparacion || null,
-        variantes: item.variantes || null,
+        variantes: item.variantes ?? (existente?.variantes || null),
         observaciones: item.observaciones?.trim() || null,
       });
     }
@@ -1044,17 +1069,116 @@ const editarItems = async (req, res) => {
     const comision   = calcularComision(subtotal, comisionPct);
     const total      = calcularTotalPedido({ subtotal, costoEnvio, descuento, comision });
 
+    // ── Flujo de pago al editar ─────────────────────────────────────────────
+    // Si el cliente agrega productos y el total supera lo ya pagado/informado,
+    // el pedido vuelve a "pendiente" y debe pagar la diferencia.
+    // Si quita productos y el total baja de lo ya pagado/informado, se marca
+    // reembolsoPendiente y se avisa al comerciante y al admin.
+    const montoPagadoPrevio    = parseFloat(pedido.montoPagado) || 0;
+    const montoInformadoPrevio = parseFloat(pedido.montoInformado) || 0;
+    const reembolsoPrevio      = parseFloat(pedido.reembolsoPendiente) || 0;
+    const pagoEstadoPrevio     = pedido.pagoEstado;
+
+    let nuevoPagoEstado     = pagoEstadoPrevio;
+    let nuevoMontoInformado = montoInformadoPrevio;
+    let nuevoReembolso      = 0;
+    let diferenciaPago      = 0;
+
+    if (pedido.metodoPago === 'transferencia') {
+      const reconocido = Math.max(
+        montoPagadoPrevio,
+        pagoEstadoPrevio === 'informado' ? montoInformadoPrevio : 0
+      );
+
+      if (reconocido > 0) {
+        if (total > reconocido + 0.01) {
+          diferenciaPago = round2(total - reconocido);
+          nuevoPagoEstado = 'pendiente';
+          nuevoMontoInformado = reconocido;
+          nuevoReembolso = 0;
+        } else if (total < reconocido - 0.01) {
+          nuevoReembolso = round2(reconocido - total);
+          nuevoMontoInformado = reconocido;
+          // La devolución queda pendiente. Si lo que ya estaba confirmado cubre
+          // el nuevo total, el pedido sigue pagado (aunque haya que devolver).
+          if (montoPagadoPrevio >= total - 0.01) nuevoPagoEstado = 'pagado';
+        } else {
+          nuevoReembolso = 0;
+          nuevoMontoInformado = reconocido;
+          if (montoPagadoPrevio >= total - 0.01) nuevoPagoEstado = 'pagado';
+          else if (pagoEstadoPrevio === 'pagado') nuevoPagoEstado = 'pendiente';
+        }
+      } else {
+        nuevoPagoEstado = pagoEstadoPrevio === 'rechazado' ? 'pendiente' : (pagoEstadoPrevio || 'pendiente');
+      }
+    }
+    const avisoReembolso = nuevoReembolso > reembolsoPrevio + 0.01;
+
     // Eliminar detalles anteriores y crear los nuevos
     await DetallePedido.destroy({ where: { pedidoId: pedido.id }, transaction: t });
     await DetallePedido.bulkCreate(detallesData, { transaction: t });
-    await pedido.update({ subtotal, comision, total }, { transaction: t });
+    await pedido.update({
+      subtotal,
+      comision,
+      total,
+      pagoEstado: nuevoPagoEstado,
+      montoInformado: nuevoMontoInformado,
+      reembolsoPendiente: nuevoReembolso,
+    }, { transaction: t });
 
     await t.commit();
 
-    // Notificar al comerciante
+    // Notificar al comerciante / cliente
     const io = req.app.get('io');
     if (io) {
-      io.to(`user:${comercio.usuarioId}`).emit('pedido:editado', { pedidoId: pedido.id, numeroPedido: pedido.numeroPedido });
+      io.to(`user:${comercio.usuarioId}`).emit('pedido:editado', {
+        pedidoId: pedido.id,
+        numeroPedido: pedido.numeroPedido,
+        pagoEstado: nuevoPagoEstado,
+        reembolsoPendiente: nuevoReembolso,
+        diferenciaPago,
+      });
+      io.to(`pedido:${pedido.id}`).emit('pedido:actualizado', { pedidoId: pedido.id });
+      io.to(`user:${pedido.clienteId}`).emit('pedido:actualizado', { pedidoId: pedido.id });
+    }
+
+    if (diferenciaPago > 0) {
+      crearNotificacion(comercio.usuarioId, {
+        tipo: 'pedido',
+        emoji: '💳',
+        titulo: 'Pedido modificado',
+        mensaje: `Pedido #${pedido.numeroPedido}: el cliente agregó productos. Falta pagar $${diferenciaPago.toLocaleString('es-AR')}.`,
+        data: { pedidoId: pedido.id },
+      }).catch(console.error);
+    }
+
+    if (avisoReembolso) {
+      const mensaje = `Pedido #${pedido.numeroPedido}: el cliente modificó el pedido. Hay que devolver $${nuevoReembolso.toLocaleString('es-AR')} al cliente.`;
+      crearNotificacion(comercio.usuarioId, {
+        tipo: 'pedido',
+        emoji: '⚠️',
+        titulo: 'Devolución pendiente',
+        mensaje,
+        data: { pedidoId: pedido.id, screen: 'PedidosActivos' },
+      }).catch(console.error);
+
+      const admins = await User.findAll({ where: { rol: 'admin' }, attributes: ['id'] });
+      for (const adminUser of admins) {
+        crearNotificacion(adminUser.id, {
+          tipo: 'pedido',
+          emoji: '⚠️',
+          titulo: 'Devolución pendiente',
+          mensaje,
+          data: { pedidoId: pedido.id },
+        }).catch(console.error);
+      }
+
+      if (io) {
+        io.to(`user:${comercio.usuarioId}`).emit('reembolso:pendiente', {
+          pedidoId: pedido.id,
+          monto: nuevoReembolso,
+        });
+      }
     }
 
     const pedidoActualizado = await Pedido.findByPk(pedido.id, {
@@ -1065,11 +1189,78 @@ const editarItems = async (req, res) => {
       ],
     });
 
-    res.json(pedidoActualizado);
+    res.json({
+      ...pedidoActualizado.toJSON(),
+      diferenciaPago,
+      reembolsoPendiente: nuevoReembolso,
+    });
   } catch (err) {
     await t.rollback();
     console.error(err);
     res.status(500).json({ error: 'Error al editar pedido' });
+  }
+};
+
+// POST /pedidos/:id/avisar-pago  (comerciante/admin)
+// Avisa al cliente que el pago no está confirmado y que no se puede entregar.
+const avisarPagoPendiente = async (req, res) => {
+  try {
+    const pedido = await Pedido.findByPk(req.params.id, {
+      include: [{ model: Comercio, as: 'comercio', attributes: ['usuarioId', 'nombre'] }],
+    });
+    if (!pedido) return res.status(404).json({ error: 'Pedido no encontrado' });
+    if (req.user.rol === 'comerciante' && pedido.comercio?.usuarioId !== req.user.id) {
+      return res.status(403).json({ error: 'Sin permiso sobre este pedido' });
+    }
+    if (pedido.metodoPago !== 'transferencia') {
+      return res.status(400).json({ error: 'Este pedido no es por transferencia' });
+    }
+    if (pedido.pagoEstado === 'pagado') {
+      return res.status(400).json({ error: 'El pago ya está confirmado' });
+    }
+
+    await pedido.update({ alertaPagoEn: new Date() });
+
+    const mensaje = `El comerciante avisó que el pago del pedido #${pedido.numeroPedido} no fue confirmado. El pedido no se podrá entregar al delivery hasta acreditar el pago.`;
+    await crearNotificacion(pedido.clienteId, {
+      tipo: 'pago',
+      emoji: '⚠️',
+      titulo: 'Pago no confirmado',
+      mensaje,
+      data: { pedidoId: pedido.id, screen: 'Tracking' },
+    });
+
+    const cliente = await User.findByPk(pedido.clienteId, { attributes: ['fcmToken'] });
+    if (cliente?.fcmToken) {
+      sendPush(cliente.fcmToken, '⚠️ Pago no confirmado', mensaje, { pedidoId: pedido.id }).catch(console.error);
+    }
+
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`user:${pedido.clienteId}`).emit('pago:alerta', { pedidoId: pedido.id, mensaje });
+      io.to(`pedido:${pedido.id}`).emit('pedido:actualizado', { pedidoId: pedido.id });
+    }
+
+    res.json({ ok: true, alertaPagoEn: pedido.alertaPagoEn });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Error al enviar la alerta de pago' });
+  }
+};
+
+// POST /pedidos/:id/reembolso-resuelto  (admin)
+const marcarReembolsoResuelto = async (req, res) => {
+  try {
+    const pedido = await Pedido.findByPk(req.params.id);
+    if (!pedido) return res.status(404).json({ error: 'Pedido no encontrado' });
+    if (!(parseFloat(pedido.reembolsoPendiente) > 0)) {
+      return res.status(400).json({ error: 'Este pedido no tiene devolución pendiente' });
+    }
+    await pedido.update({ reembolsoPendiente: 0 });
+    res.json({ ok: true, reembolsoPendiente: 0 });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Error al marcar el reembolso como resuelto' });
   }
 };
 
@@ -1145,6 +1336,8 @@ module.exports = {
   alertarLlegada,
   pedidosDisponibles,
   editarItems,
+  avisarPagoPendiente,
+  marcarReembolsoResuelto,
   sinDistribuir,
   redistribuir,
 };

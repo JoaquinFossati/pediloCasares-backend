@@ -127,9 +127,45 @@ const Pedido = sequelize.define('Pedido', {
     type: DataTypes.STRING(30),
     allowNull: true,
   },
-  // Estado del pago digital: null (efectivo), 'pendiente', 'pagado', 'rechazado'
+  // Estado del pago digital: null (efectivo), 'pendiente', 'informado', 'pagado', 'rechazado'
   pagoEstado: {
     type: DataTypes.STRING(20),
+    allowNull: true,
+  },
+  // Monto ya confirmado/acreditado al admin (standby). Base para pagos parciales
+  // cuando el cliente edita el pedido y agrega productos.
+  montoPagado: {
+    type: DataTypes.DECIMAL(15, 2),
+    allowNull: false,
+    defaultValue: 0,
+  },
+  // Monto que el cliente dice haber transferido (al tocar "Ya transferí" o
+  // compartir comprobante). Sirve para calcular diferencias al editar.
+  montoInformado: {
+    type: DataTypes.DECIMAL(15, 2),
+    allowNull: false,
+    defaultValue: 0,
+  },
+  // Devolución pendiente al cliente por reducción del pedido.
+  reembolsoPendiente: {
+    type: DataTypes.DECIMAL(15, 2),
+    allowNull: false,
+    defaultValue: 0,
+  },
+  comprobanteUrl: {
+    type: DataTypes.TEXT,
+    allowNull: true,
+  },
+  comprobanteMonto: {
+    type: DataTypes.DECIMAL(15, 2),
+    allowNull: true,
+  },
+  comprobanteAt: {
+    type: DataTypes.DATE,
+    allowNull: true,
+  },
+  alertaPagoEn: {
+    type: DataTypes.DATE,
     allowNull: true,
   },
   // MercadoPago
