@@ -4,6 +4,7 @@ const { RecargaBilletera, User } = require('../models');
 const { getMPClient } = require('../utils/mpClient');
 const { getIO } = require('../config/socketInstance');
 const { mover } = require('./wallet.service');
+const { crearNotificacion } = require('./notificacion.service');
 const {
   referenciaDeRecarga,
   elegirPagoAprobado,
@@ -159,6 +160,14 @@ const acreditarRecarga = async (recargaId, pago = {}) => {
         saldo: resultado.saldo,
       });
     }
+    const monto = parseFloat(resultado.recarga.monto);
+    crearNotificacion(resultado.recarga.usuarioId, {
+      tipo: 'billetera',
+      emoji: '💰',
+      titulo: 'Saldo acreditado',
+      mensaje: `Se acreditaron $${monto.toLocaleString('es-AR')} a tu billetera.`,
+      data: { screen: 'Billetera' },
+    }).catch(console.error);
   }
 
   return resultado;

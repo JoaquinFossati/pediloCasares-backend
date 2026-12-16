@@ -211,21 +211,16 @@ const crear = async (req, res) => {
       });
     }
 
-    // Push al comerciante
-    const propietario = await User.findByPk(comercio.usuarioId, { attributes: ['fcmToken'] });
+    // Notificación al comerciante (in-app + push en un solo envío)
     const esProgramado = !!pedidoCompleto.programadoPara;
-    const pushTitle = esProgramado ? '🗓️ Nuevo encargue' : '🛒 Nuevo pedido';
-    const pushBody  = esProgramado
+    const mensajePedido = esProgramado
       ? `Pedido #${pedidoCompleto.numeroPedido} para el ${new Date(pedidoCompleto.programadoPara).toLocaleDateString('es-AR', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`
-      : `Pedido #${pedidoCompleto.numeroPedido} · $${pedidoCompleto.total}`;
-    sendPush(propietario?.fcmToken, pushTitle, pushBody, { pedidoId: pedidoCompleto.id });
-
-    // Notificación interna al comerciante
+      : `${pedidoCompleto.cliente?.nombre || 'Cliente'} — #${pedidoCompleto.numeroPedido} · $${pedidoCompleto.total}`;
     crearNotificacion(comercio.usuarioId, {
       tipo:    'pedido',
       emoji:   esProgramado ? '🗓️' : '🛒',
       titulo:  esProgramado ? 'Nuevo encargue' : 'Nuevo pedido',
-      mensaje: `${pedidoCompleto.cliente?.nombre || 'Cliente'} — #${pedidoCompleto.numeroPedido} · $${pedidoCompleto.total}`,
+      mensaje: mensajePedido,
       data:    { pedidoId: pedidoCompleto.id },
     }).catch(console.error);
 
@@ -504,20 +499,7 @@ const cambiarEstado = async (req, res) => {
       }
     }
 
-    // Push según el nuevo estado
-    const MENSAJES_CLIENTE = {
-      preparando: { title: '👨‍🍳 Preparando tu pedido', body: `Tu pedido #${pedido.numeroPedido} está en preparación.` },
-      listo:      { title: '✅ Pedido listo', body: `Tu pedido #${pedido.numeroPedido} está listo para ser retirado.` },
-      en_entrega: { title: '🛵 Tu pedido va en camino', body: `¡Tu repartidor ya salió con el pedido #${pedido.numeroPedido}!` },
-      entregado:  { title: '🎉 ¡Pedido entregado!', body: `El pedido #${pedido.numeroPedido} fue entregado. ¡Buen provecho!` },
-      cancelado:  { title: '❌ Pedido cancelado', body: `El pedido #${pedido.numeroPedido} fue cancelado.` },
-    };
-
-    if (MENSAJES_CLIENTE[estado]) {
-      const cliente = await User.findByPk(pedido.clienteId, { attributes: ['fcmToken'] });
-      sendPush(cliente?.fcmToken, MENSAJES_CLIENTE[estado].title, MENSAJES_CLIENTE[estado].body, { pedidoId: pedido.id });
-    }
-
+    // Avisar a repartidores disponibles cuando el pedido está listo
     if (estado === 'listo' && pedido.tipoEntrega === 'delivery') {
       const deliverys = await User.findAll({
         where: { rol: 'delivery', enLinea: true, fcmToken: { [Op.not]: null } },
@@ -526,13 +508,13 @@ const cambiarEstado = async (req, res) => {
       sendPush(deliverys.map(d => d.fcmToken), '📦 Nuevo pedido disponible', `Hay un pedido listo para retirar cerca tuyo.`, { pedidoId: pedido.id });
     }
 
-    // Notificaciones internas
+    // Notificación al cliente (in-app + push en un solo envío)
     const NOTIF_CLIENTE = {
-      preparando: { emoji: '👨‍🍳', titulo: 'Pedido en preparación',   mensaje: `Tu pedido #${pedido.numeroPedido} está siendo preparado` },
+      preparando: { emoji: '👨‍🍳', titulo: 'Pedido en preparación', mensaje: `Tu pedido #${pedido.numeroPedido} está en preparación` },
       listo:      { emoji: pedido.tipoEntrega === 'retiro' ? '✅' : '⏳', titulo: pedido.tipoEntrega === 'retiro' ? 'Listo para retirar' : 'Pedido listo', mensaje: pedido.tipoEntrega === 'retiro' ? `Tu pedido #${pedido.numeroPedido} está listo para retirar en el local` : `Tu pedido #${pedido.numeroPedido} está esperando al repartidor` },
-      en_entrega: { emoji: '🛵', titulo: 'En camino',               mensaje: `Tu pedido #${pedido.numeroPedido} ya va en camino` },
-      entregado:  { emoji: '🎉', titulo: '¡Pedido entregado!',      mensaje: `Tu pedido #${pedido.numeroPedido} fue entregado. ¡Buen provecho!` },
-      cancelado:  { emoji: '❌', titulo: 'Pedido cancelado',         mensaje: `Tu pedido #${pedido.numeroPedido} fue cancelado${motivoCancelacion ? ': ' + motivoCancelacion : ''}` },
+      en_entrega: { emoji: '🛵', titulo: 'En camino', mensaje: `Tu pedido #${pedido.numeroPedido} ya va en camino` },
+      entregado:  { emoji: '🎉', titulo: '¡Pedido entregado!', mensaje: `Tu pedido #${pedido.numeroPedido} fue entregado.` },
+      cancelado:  { emoji: '❌', titulo: 'Pedido cancelado', mensaje: `Tu pedido #${pedido.numeroPedido} fue cancelado${motivoCancelacion ? ': ' + motivoCancelacion : ''}` },
     };
     const notifCfg = NOTIF_CLIENTE[estado];
     if (notifCfg) {
@@ -561,10 +543,6 @@ const cambiarEstado = async (req, res) => {
             mensaje: mensajeComercio,
             data: { pedidoId: pedido.id, screen: 'PedidosActivos' },
           });
-          const dueno = await User.findByPk(comercioPedido.usuarioId, { attributes: ['fcmToken'] });
-          if (dueno?.fcmToken) {
-            sendPush(dueno.fcmToken, `${emoji} ${tituloComercio}`, mensajeComercio, { pedidoId: pedido.id }).catch(console.error);
-          }
           if (io) {
             io.to(`user:${comercioPedido.usuarioId}`).emit('pedido:cancelado', {
               pedidoId: pedido.id,
@@ -647,13 +625,9 @@ const aceptarDelivery = async (req, res) => {
     await pedido.update({ deliveryId }, { transaction: t });
     await t.commit();
 
-    // Notificar al comerciante que un delivery tomó el pedido
+    // Notificar al comerciante que un delivery tomó el pedido (in-app + push una sola vez)
     const comercioDelPedido = await Comercio.findByPk(pedido.comercioId, { attributes: ['usuarioId'] });
-    console.log('[aceptarDelivery] comercioId:', pedido.comercioId, '| usuarioId:', comercioDelPedido?.usuarioId);
     if (comercioDelPedido) {
-      const propietario = await User.findByPk(comercioDelPedido.usuarioId, { attributes: ['fcmToken'] });
-      console.log('[aceptarDelivery] fcmToken del comerciante:', propietario?.fcmToken ?? 'NULL');
-      sendPush(propietario?.fcmToken, '🛵 Delivery en camino', `Un repartidor tomó el pedido #${pedido.numeroPedido} y va hacia tu comercio`, { pedidoId: pedido.id });
       crearNotificacion(comercioDelPedido.usuarioId, {
         tipo:    'pedido',
         emoji:   '🛵',
@@ -662,6 +636,15 @@ const aceptarDelivery = async (req, res) => {
         data:    { pedidoId: pedido.id },
       }).catch(console.error);
     }
+
+    // Avisar al cliente que un repartidor tomó su pedido
+    crearNotificacion(pedido.clienteId, {
+      tipo:    'pedido',
+      emoji:   '🛵',
+      titulo:  'Repartidor asignado',
+      mensaje: `Un repartidor tomó tu pedido #${pedido.numeroPedido} y va hacia el comercio.`,
+      data:    { pedidoId: pedido.id },
+    }).catch(console.error);
 
     res.json({ id: pedido.id, numeroPedido: pedido.numeroPedido, estado: pedido.estado, deliveryId });
   } catch (err) {
@@ -689,9 +672,6 @@ const confirmarRetiro = async (req, res) => {
       io.to(`pedido:${pedido.id}`).emit('pedido:estado-actualizado', payload);
       io.to(`user:${pedido.clienteId}`).emit('pedido:estado-actualizado', payload);
     }
-
-    const cliente = await User.findByPk(pedido.clienteId, { attributes: ['fcmToken'] });
-    sendPush(cliente?.fcmToken, '🛵 Tu pedido va en camino', `¡Tu repartidor ya salió con el pedido #${pedido.numeroPedido}!`, { pedidoId: pedido.id });
 
     crearNotificacion(pedido.clienteId, {
       tipo:    'pedido',
@@ -746,15 +726,12 @@ const confirmarEntrega = async (req, res) => {
       io.to(`user:${pedido.clienteId}`).emit('pedido:estado-actualizado', payload);
     }
 
-    const cliente = await User.findByPk(pedido.clienteId, { attributes: ['fcmToken'] });
-    sendPush(cliente?.fcmToken, '🎉 ¡Pedido entregado!', `El pedido #${pedido.numeroPedido} fue entregado. ¡Buen provecho!`, { pedidoId: pedido.id });
-
-    // Notificación interna al cliente
+    // Notificación al cliente (in-app + push una sola vez)
     crearNotificacion(pedido.clienteId, {
       tipo:    'pedido',
       emoji:   '🎉',
       titulo:  '¡Pedido entregado!',
-      mensaje: `Tu pedido #${pedido.numeroPedido} fue entregado. ¡Buen provecho!`,
+      mensaje: `Tu pedido #${pedido.numeroPedido} fue entregado.`,
       data:    { pedidoId: pedido.id },
     }).catch(console.error);
 
@@ -810,15 +787,24 @@ const calificar = async (req, res) => {
 
     await pedido.update({ calificacionComercio, calificacionDelivery, comentarioCliente: comentario });
 
-    // Actualizar rating del comercio
+    const comentarioTxt = comentario && String(comentario).trim();
+
+    // Actualizar rating del comercio y avisarle
     if (calificacionComercio) {
       const comercio = await Comercio.findByPk(pedido.comercioId);
       const nuevoTotal = (comercio.rating * comercio.numCalificaciones) + calificacionComercio;
       const nuevoNum = comercio.numCalificaciones + 1;
       await comercio.update({ rating: nuevoTotal / nuevoNum, numCalificaciones: nuevoNum });
+      crearNotificacion(comercio.usuarioId, {
+        tipo: 'resena',
+        emoji: '⭐',
+        titulo: 'Nueva calificación',
+        mensaje: `Recibiste ${calificacionComercio}★ del pedido #${pedido.numeroPedido}${comentarioTxt ? `: "${comentarioTxt}"` : ''}`,
+        data: { pedidoId: pedido.id },
+      }).catch(console.error);
     }
 
-    // Actualizar rating del delivery
+    // Actualizar rating del delivery y avisarle
     if (calificacionDelivery && pedido.deliveryId) {
       const delivery = await User.findByPk(pedido.deliveryId);
       const pedidosCalificados = await Pedido.count({
@@ -827,6 +813,13 @@ const calificar = async (req, res) => {
       const sumaActual = delivery.rating ? delivery.rating * pedidosCalificados : 0;
       const nuevoRating = (sumaActual + calificacionDelivery) / (pedidosCalificados + 1);
       await delivery.update({ rating: nuevoRating, numCalificaciones: pedidosCalificados + 1 });
+      crearNotificacion(pedido.deliveryId, {
+        tipo: 'resena',
+        emoji: '⭐',
+        titulo: 'Nueva calificación',
+        mensaje: `Recibiste ${calificacionDelivery}★ por la entrega del pedido #${pedido.numeroPedido}${comentarioTxt ? `: "${comentarioTxt}"` : ''}`,
+        data: { pedidoId: pedido.id },
+      }).catch(console.error);
     }
 
     res.json({ message: 'Calificación guardada' });
@@ -1042,15 +1035,6 @@ const alertarLlegada = async (req, res) => {
         data:    { pedidoId: pedido.id, screen: 'Tracking' },
       });
 
-      // Push notification
-      if (pedido.cliente.fcmToken) {
-        sendPush(
-          pedido.cliente.fcmToken,
-          '📍 ¡Tu pedido llegó!',
-          `El repartidor está en tu puerta con el pedido #${pedido.numeroPedido}`,
-          { pedidoId: pedido.id },
-        ).catch(console.error);
-      }
     }
 
     res.json({ ok: true });
@@ -1228,6 +1212,14 @@ const editarItems = async (req, res) => {
         mensaje: `Pedido #${pedido.numeroPedido}: el cliente agregó productos. Falta pagar $${diferenciaPago.toLocaleString('es-AR')}.`,
         data: { pedidoId: pedido.id },
       }).catch(console.error);
+    } else if (!avisoReembolso) {
+      crearNotificacion(comercio.usuarioId, {
+        tipo: 'pedido',
+        emoji: '✏️',
+        titulo: 'Pedido modificado',
+        mensaje: `El cliente modificó el pedido #${pedido.numeroPedido}.`,
+        data: { pedidoId: pedido.id },
+      }).catch(console.error);
     }
 
     if (avisoReembolso) {
@@ -1238,6 +1230,14 @@ const editarItems = async (req, res) => {
         titulo: 'Devolución pendiente',
         mensaje,
         data: { pedidoId: pedido.id, screen: 'PedidosActivos' },
+      }).catch(console.error);
+
+      crearNotificacion(pedido.clienteId, {
+        tipo: 'pedido',
+        emoji: '💸',
+        titulo: 'Devolución a tu favor',
+        mensaje: `Por el cambio del pedido #${pedido.numeroPedido} te corresponde una devolución de $${nuevoReembolso.toLocaleString('es-AR')}.`,
+        data: { pedidoId: pedido.id },
       }).catch(console.error);
 
       const admins = await User.findAll({ where: { rol: 'admin' }, attributes: ['id'] });
@@ -1308,11 +1308,6 @@ const avisarPagoPendiente = async (req, res) => {
       data: { pedidoId: pedido.id, screen: 'Tracking' },
     });
 
-    const cliente = await User.findByPk(pedido.clienteId, { attributes: ['fcmToken'] });
-    if (cliente?.fcmToken) {
-      sendPush(cliente.fcmToken, '⚠️ Pago no confirmado', mensaje, { pedidoId: pedido.id }).catch(console.error);
-    }
-
     const io = req.app.get('io');
     if (io) {
       io.to(`user:${pedido.clienteId}`).emit('pago:alerta', { pedidoId: pedido.id, mensaje });
@@ -1334,7 +1329,15 @@ const marcarReembolsoResuelto = async (req, res) => {
     if (!(parseFloat(pedido.reembolsoPendiente) > 0)) {
       return res.status(400).json({ error: 'Este pedido no tiene devolución pendiente' });
     }
+    const montoReembolso = parseFloat(pedido.reembolsoPendiente);
     await pedido.update({ reembolsoPendiente: 0 });
+    crearNotificacion(pedido.clienteId, {
+      tipo: 'pago',
+      emoji: '💸',
+      titulo: 'Devolución resuelta',
+      mensaje: `La devolución de $${montoReembolso.toLocaleString('es-AR')} del pedido #${pedido.numeroPedido} fue marcada como resuelta.`,
+      data: { pedidoId: pedido.id },
+    }).catch(console.error);
     res.json({ ok: true, reembolsoPendiente: 0 });
   } catch (err) {
     console.error(err);

@@ -190,7 +190,7 @@ const retirar = async (req, res) => {
     }
 
     const usuario = await User.findByPk(req.user.id, {
-      attributes: ['id', 'saldo', 'aliasRetiro'],
+      attributes: ['id', 'nombre', 'rol', 'saldo', 'aliasRetiro'],
       transaction: t,
     });
 
@@ -220,6 +220,19 @@ const retirar = async (req, res) => {
     );
 
     await t.commit();
+
+    // Avisar a los admins que hay una solicitud de retiro pendiente
+    const admins = await User.findAll({ where: { rol: 'admin' }, attributes: ['id'] });
+    for (const adminUser of admins) {
+      crearNotificacion(adminUser.id, {
+        tipo: 'billetera',
+        emoji: '📤',
+        titulo: 'Nueva solicitud de retiro',
+        mensaje: `${usuario.nombre || 'Usuario'} (${usuario.rol || ''}) pidió retirar $${monto.toLocaleString('es-AR')} a ${usuario.aliasRetiro.trim()}.`,
+        data: { solicitudRetiroId: solicitud.id },
+      }).catch(console.error);
+    }
+
     res.json({
       saldoNuevo,
       solicitud: {

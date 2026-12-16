@@ -1,5 +1,6 @@
 const { Preference, Payment } = require('mercadopago');
-const { Pedido } = require('../models');
+const { Pedido, Comercio } = require('../models');
+const { crearNotificacion } = require('../services/notificacion.service');
 const { getIO } = require('../config/socketInstance');
 const { acreditarPagoAdmin, acreditarPagoAdicionalAdmin } = require('../services/wallet.service');
 const { acreditarRecarga } = require('../services/recarga.service');
@@ -212,21 +213,30 @@ const informarTransferencia = async (req, res) => {
       return res.json({ ok: true, pagoEstado: 'pagado' });
     }
 
+    const yaInformado = pedido.pagoEstado === 'informado';
+
     await pedido.update({
       pagoEstado: 'informado',
       montoInformado: parseFloat(pedido.total) || 0,
     });
 
+    const comercio = await Comercio.findByPk(pedido.comercioId, { attributes: ['usuarioId'] });
     const io = getIO();
-    if (io) {
-      const { Comercio } = require('../models');
-      const comercio = await Comercio.findByPk(pedido.comercioId, { attributes: ['usuarioId'] });
-      if (comercio?.usuarioId) {
-        io.to(`user:${comercio.usuarioId}`).emit('pago:informado', {
-          pedidoId: pedido.id,
-          numeroPedido: pedido.numeroPedido,
-        });
-      }
+    if (io && comercio?.usuarioId) {
+      io.to(`user:${comercio.usuarioId}`).emit('pago:informado', {
+        pedidoId: pedido.id,
+        numeroPedido: pedido.numeroPedido,
+      });
+    }
+    if (!yaInformado && comercio?.usuarioId) {
+      const monto = parseFloat(pedido.total) || 0;
+      crearNotificacion(comercio.usuarioId, {
+        tipo: 'pago',
+        emoji: '💳',
+        titulo: 'Transferencia informada',
+        mensaje: `El cliente informó que transfirió $${monto.toLocaleString('es-AR')} del pedido #${pedido.numeroPedido}. Revisá el comprobante y confirmá el pago.`,
+        data: { pedidoId: pedido.id, screen: 'PedidosActivos' },
+      }).catch(console.error);
     }
 
     res.json({ ok: true, pagoEstado: 'informado' });
@@ -285,6 +295,14 @@ const confirmarManual = async (req, res) => {
       montoInformado: totalActual,
     });
 
+    crearNotificacion(pedido.clienteId, {
+      tipo: 'pago',
+      emoji: '✅',
+      titulo: 'Pago confirmado',
+      mensaje: `Confirmaron tu pago del pedido #${pedido.numeroPedido}.`,
+      data: { pedidoId: pedido.id, screen: 'Tracking' },
+    }).catch(console.error);
+
     const io = getIO();
     if (io) {
       io.to(`user:${pedido.clienteId}`).emit('pago:confirmado', { pedidoId });
@@ -307,6 +325,13 @@ const rechazarManual = async (req, res) => {
     if (!pedido) return res.status(404).json({ error: 'Pedido no encontrado' });
 
     await pedido.update({ pagoEstado: 'rechazado', montoInformado: 0 });
+    crearNotificacion(pedido.clienteId, {
+      tipo: 'pago',
+      emoji: '❌',
+      titulo: 'Pago rechazado',
+      mensaje: `El pago del pedido #${pedido.numeroPedido} fue rechazado. Transferí nuevamente y compartí el comprobante.`,
+      data: { pedidoId: pedido.id, screen: 'Tracking' },
+    }).catch(console.error);
     res.json({ ok: true, pagoEstado: 'rechazado' });
   } catch (err) {
     console.error('[pago] rechazarManual error:', err.message || err);

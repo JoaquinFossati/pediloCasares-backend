@@ -1,4 +1,5 @@
-const { Comercio, Categoria, Producto, VarianteProducto, User, Pedido, ReporteResena, Notificacion } = require('../models');
+const { Comercio, Categoria, Producto, VarianteProducto, User, Pedido, ReporteResena } = require('../models');
+const { crearNotificacion } = require('../services/notificacion.service');
 const { Op } = require('sequelize');
 const { obtenerComisionGlobal, resolverComisionPorcentaje,
         obtenerCostoEnvioGlobal, resolverCostoEnvio } = require('../services/configuracion.service');
@@ -309,9 +310,9 @@ const reportarResena = async (req, res) => {
     // Notificar a admins
     const admins = await User.findAll({ where: { rol: 'admin', estado: true }, attributes: ['id'] });
     const notifMsg = pedido.comercio.nombre + ' reportó un comentario de ' + ((pedido.cliente && pedido.cliente.nombre) || 'un cliente') + ' (pedido ' + pedido.numeroPedido + ').';
-    await Promise.all(admins.map(a => Notificacion.create({
-      usuarioId: a.id,
+    await Promise.all(admins.map(a => crearNotificacion(a.id, {
       tipo: 'sistema',
+      emoji: '🚩',
       titulo: 'Reseña reportada',
       mensaje: notifMsg,
       data: { tipo: 'reporte_resena', reporteId: reporte.id, pedidoId, comercioId: pedido.comercioId },
@@ -414,9 +415,9 @@ const resolverReporteResena = async (req, res) => {
       } else {
         msg = 'Tu reporte sobre un comentario de "' + reporte.comercio.nombre + '" fue revisado y se decidió conservar el comentario.';
       }
-      await Notificacion.create({
-        usuarioId: reporte.comercio.usuarioId,
+      await crearNotificacion(reporte.comercio.usuarioId, {
         tipo: 'sistema',
+        emoji: '✅',
         titulo: 'Reporte de reseña resuelto',
         mensaje: msg,
         data: { tipo: 'reporte_resena_resuelto', reporteId: reporte.id, accion, eliminarCalificacion },

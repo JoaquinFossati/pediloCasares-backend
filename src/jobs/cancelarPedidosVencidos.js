@@ -1,6 +1,6 @@
 const { Op } = require('sequelize');
-const { Pedido, User } = require('../models');
-const { sendPush } = require('../utils/notifications');
+const { Pedido, Comercio } = require('../models');
+const { crearNotificacion } = require('../services/notificacion.service');
 
 const INTERVALO_MS = 60 * 1000; // cada 60 segundos
 
@@ -11,7 +11,7 @@ async function cancelarVencidos(io) {
         estado: 'pendiente',
         expiraEn: { [Op.lt]: new Date() },
       },
-      include: [{ model: User, as: 'cliente', attributes: ['id', 'fcmToken'] }],
+      include: [{ model: Comercio, as: 'comercio', attributes: ['usuarioId'] }],
     });
 
     for (const pedido of vencidos) {
@@ -23,12 +23,22 @@ async function cancelarVencidos(io) {
         io.to(`user:${pedido.clienteId}`).emit('pedido:estado-actualizado', payload);
       }
 
-      sendPush(
-        pedido.cliente?.fcmToken,
-        '❌ Pedido cancelado',
-        `Tu pedido #${pedido.numeroPedido} fue cancelado porque el comercio no respondió a tiempo.`,
-        { pedidoId: pedido.id }
-      );
+      crearNotificacion(pedido.clienteId, {
+        tipo: 'pedido',
+        emoji: '❌',
+        titulo: 'Pedido cancelado',
+        mensaje: `Tu pedido #${pedido.numeroPedido} fue cancelado porque el comercio no respondió a tiempo.`,
+        data: { pedidoId: pedido.id },
+      }).catch(console.error);
+      if (pedido.comercio?.usuarioId) {
+        crearNotificacion(pedido.comercio.usuarioId, {
+          tipo: 'pedido',
+          emoji: '⏰',
+          titulo: 'Pedido cancelado por vencimiento',
+          mensaje: `El pedido #${pedido.numeroPedido} se canceló automáticamente porque no fue aceptado a tiempo.`,
+          data: { pedidoId: pedido.id },
+        }).catch(console.error);
+      }
 
       console.log(`[job] Pedido vencido cancelado: #${pedido.numeroPedido}`);
     }
