@@ -306,7 +306,7 @@ const rechazarManual = async (req, res) => {
     const pedido = await Pedido.findByPk(pedidoId);
     if (!pedido) return res.status(404).json({ error: 'Pedido no encontrado' });
 
-    await pedido.update({ pagoEstado: 'rechazado' });
+    await pedido.update({ pagoEstado: 'rechazado', montoInformado: 0 });
     res.json({ ok: true, pagoEstado: 'rechazado' });
   } catch (err) {
     console.error('[pago] rechazarManual error:', err.message || err);
