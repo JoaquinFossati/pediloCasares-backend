@@ -808,7 +808,7 @@ const calificar = async (req, res) => {
       const nuevoNum = comercio.numCalificaciones + 1;
       await comercio.update({ rating: nuevoTotal / nuevoNum, numCalificaciones: nuevoNum });
       crearNotificacion(comercio.usuarioId, {
-        tipo: 'resena',
+        tipo: 'pedido',
         emoji: '⭐',
         titulo: 'Nueva calificación',
         mensaje: `Recibiste ${calificacionComercio}★ del pedido #${pedido.numeroPedido}${comentarioTxt ? `: "${comentarioTxt}"` : ''}`,
@@ -826,7 +826,7 @@ const calificar = async (req, res) => {
       const nuevoRating = (sumaActual + calificacionDelivery) / (pedidosCalificados + 1);
       await delivery.update({ rating: nuevoRating, numCalificaciones: pedidosCalificados + 1 });
       crearNotificacion(pedido.deliveryId, {
-        tipo: 'resena',
+        tipo: 'pedido',
         emoji: '⭐',
         titulo: 'Nueva calificación',
         mensaje: `Recibiste ${calificacionDelivery}★ por la entrega del pedido #${pedido.numeroPedido}${comentarioTxt ? `: "${comentarioTxt}"` : ''}`,
@@ -1313,7 +1313,7 @@ const avisarPagoPendiente = async (req, res) => {
 
     const mensaje = `El comerciante avisó que el pago del pedido #${pedido.numeroPedido} no fue confirmado. El pedido no se podrá entregar al delivery hasta acreditar el pago.`;
     await crearNotificacion(pedido.clienteId, {
-      tipo: 'pago',
+      tipo: 'pedido',
       emoji: '⚠️',
       titulo: 'Pago no confirmado',
       mensaje,
@@ -1344,7 +1344,7 @@ const marcarReembolsoResuelto = async (req, res) => {
     const montoReembolso = parseFloat(pedido.reembolsoPendiente);
     await pedido.update({ reembolsoPendiente: 0 });
     crearNotificacion(pedido.clienteId, {
-      tipo: 'pago',
+      tipo: 'pedido',
       emoji: '💸',
       titulo: 'Devolución resuelta',
       mensaje: `La devolución de $${montoReembolso.toLocaleString('es-AR')} del pedido #${pedido.numeroPedido} fue marcada como resuelta.`,

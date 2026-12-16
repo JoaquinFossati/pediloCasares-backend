@@ -231,7 +231,7 @@ const informarTransferencia = async (req, res) => {
     if (!yaInformado && comercio?.usuarioId) {
       const monto = parseFloat(pedido.total) || 0;
       crearNotificacion(comercio.usuarioId, {
-        tipo: 'pago',
+        tipo: 'pedido',
         emoji: '💳',
         titulo: 'Transferencia informada',
         mensaje: `El cliente informó que transfirió $${monto.toLocaleString('es-AR')} del pedido #${pedido.numeroPedido}. Revisá el comprobante y confirmá el pago.`,
@@ -296,7 +296,7 @@ const confirmarManual = async (req, res) => {
     });
 
     crearNotificacion(pedido.clienteId, {
-      tipo: 'pago',
+      tipo: 'pedido',
       emoji: '✅',
       titulo: 'Pago confirmado',
       mensaje: `Confirmaron tu pago del pedido #${pedido.numeroPedido}.`,
@@ -326,7 +326,7 @@ const rechazarManual = async (req, res) => {
 
     await pedido.update({ pagoEstado: 'rechazado', montoInformado: 0 });
     crearNotificacion(pedido.clienteId, {
-      tipo: 'pago',
+      tipo: 'pedido',
       emoji: '❌',
       titulo: 'Pago rechazado',
       mensaje: `El pago del pedido #${pedido.numeroPedido} fue rechazado. Transferí nuevamente y compartí el comprobante.`,

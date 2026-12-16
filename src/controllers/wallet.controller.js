@@ -108,7 +108,7 @@ const ajuste = async (req, res) => {
 
     const montoNum = parseFloat(monto) || 0;
     crearNotificacion(usuarioId, {
-      tipo: 'billetera',
+      tipo: 'wallet',
       emoji: '⚖️',
       titulo: 'Ajuste en tu billetera',
       mensaje: `${descripcion} (${montoNum >= 0 ? '+' : '-'}$${Math.abs(montoNum).toLocaleString('es-AR')})`,
@@ -234,7 +234,7 @@ const retirar = async (req, res) => {
     const admins = await User.findAll({ where: { rol: 'admin' }, attributes: ['id'] });
     for (const adminUser of admins) {
       crearNotificacion(adminUser.id, {
-        tipo: 'billetera',
+        tipo: 'wallet',
         emoji: '📤',
         titulo: 'Nueva solicitud de retiro',
         mensaje: `${usuario.nombre || 'Usuario'} (${usuario.rol || ''}) pidió retirar $${monto.toLocaleString('es-AR')} a ${usuario.aliasRetiro.trim()}.`,
@@ -416,14 +416,17 @@ const listarRetirosAdmin = async (req, res) => {
         as: 'usuario',
         attributes: ['id', 'nombre', 'email', 'rol', 'aliasRetiro'],
       }],
-      order: [
-        [sequelize.literal("CASE WHEN estado = 'pendiente' THEN 0 ELSE 1 END"), 'ASC'],
-        ['createdAt', 'DESC'],
-      ],
+      order: [['createdAt', 'DESC']],
       limit: 150,
     });
 
-    res.json(retiros.map(r => ({ ...r.toJSON(), monto: parseFloat(r.monto) })));
+    const mapped = retiros.map(r => ({ ...r.toJSON(), monto: parseFloat(r.monto) }));
+    mapped.sort((a, b) => {
+      const pa = a.estado === 'pendiente' ? 0 : 1;
+      const pb = b.estado === 'pendiente' ? 0 : 1;
+      return pa - pb;
+    });
+    res.json(mapped);
   } catch (err) {
     console.error('[wallet] listarRetirosAdmin error:', err.message || err);
     res.status(500).json({ error: 'Error al obtener los retiros' });
@@ -447,7 +450,7 @@ const pagarRetiro = async (req, res) => {
     });
 
     crearNotificacion(solicitud.usuarioId, {
-      tipo: 'billetera',
+      tipo: 'wallet',
       emoji: '✅',
       titulo: 'Retiro pagado',
       mensaje: `Transferimos $${parseFloat(solicitud.monto).toLocaleString('es-AR')} a ${solicitud.alias}`,
@@ -504,7 +507,7 @@ const rechazarRetiro = async (req, res) => {
     await t.commit();
 
     crearNotificacion(solicitud.usuarioId, {
-      tipo: 'billetera',
+      tipo: 'wallet',
       emoji: '↩️',
       titulo: 'Retiro rechazado',
       mensaje: motivo

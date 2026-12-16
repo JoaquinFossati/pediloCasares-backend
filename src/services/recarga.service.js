@@ -162,7 +162,7 @@ const acreditarRecarga = async (recargaId, pago = {}) => {
     }
     const monto = parseFloat(resultado.recarga.monto);
     crearNotificacion(resultado.recarga.usuarioId, {
-      tipo: 'billetera',
+      tipo: 'wallet',
       emoji: '💰',
       titulo: 'Saldo acreditado',
       mensaje: `Se acreditaron $${monto.toLocaleString('es-AR')} a tu billetera.`,

@@ -9,9 +9,18 @@ const { sendPush } = require('../utils/notifications');
  * @param {string} usuarioId - UUID del destinatario
  * @param {object} payload   - { tipo, emoji, titulo, mensaje, data }
  */
+const TIPOS_VALIDOS = ['pedido', 'wallet', 'sistema', 'usuario'];
+const normalizarTipo = (tipo) => {
+  if (TIPOS_VALIDOS.includes(tipo)) return tipo;
+  if (tipo === 'pago' || tipo === 'resena') return 'pedido';
+  if (tipo === 'billetera' || tipo === 'recarga') return 'wallet';
+  return 'sistema';
+};
+
 const crearNotificacion = async (usuarioId, { tipo = 'sistema', emoji = '🔔', titulo, mensaje, data = null }) => {
   try {
-    const notif = await Notificacion.create({ usuarioId, tipo, emoji, titulo, mensaje, data });
+    const tipoNormalizado = normalizarTipo(tipo);
+    const notif = await Notificacion.create({ usuarioId, tipo: tipoNormalizado, emoji, titulo, mensaje, data });
 
     const io = getIO();
     if (io) {
@@ -39,4 +48,4 @@ const crearNotificacion = async (usuarioId, { tipo = 'sistema', emoji = '🔔', 
   }
 };
 
-module.exports = { crearNotificacion };
+module.exports = { crearNotificacion, normalizarTipo };
