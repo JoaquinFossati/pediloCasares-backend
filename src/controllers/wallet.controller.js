@@ -1,6 +1,7 @@
 const { Op } = require('sequelize');
-const { User, MovimientoWallet, Pedido, AdminSocio, RecargaBilletera } = require('../models');
+const { User, MovimientoWallet, Pedido, AdminSocio, RecargaBilletera, SolicitudRetiro } = require('../models');
 const { mover } = require('../services/wallet.service');
+const { crearNotificacion } = require('../services/notificacion.service');
 const { crearPreferenciaRecarga, sincronizarRecarga } = require('../services/recarga.service');
 const { validarMonto } = require('../utils/recargas');
 const sequelize = require('../config/database');
@@ -19,10 +20,20 @@ const miBilletera = async (req, res) => {
       include: [{ model: Pedido, as: 'pedido', attributes: ['id', 'numeroPedido'], required: false }],
     });
 
+    const retiros = await SolicitudRetiro.findAll({
+      where: { usuarioId: req.user.id },
+      order: [['createdAt', 'DESC']],
+      limit: 20,
+    });
+
     res.json({
       saldo:       parseFloat(usuario.saldo),
       aliasRetiro: usuario.aliasRetiro || null,
       movimientos,
+      retiros: retiros.map(r => ({
+        ...r.toJSON(),
+        monto: parseFloat(r.monto),
+      })),
     });
   } catch (err) {
     console.error(err);
@@ -187,22 +198,36 @@ const retirar = async (req, res) => {
       await t.rollback();
       return res.status(400).json({ error: 'Saldo insuficiente para realizar el retiro' });
     }
+    if (!usuario.aliasRetiro || !usuario.aliasRetiro.trim()) {
+      await t.rollback();
+      return res.status(400).json({ error: 'Configurá tu alias de retiro antes de solicitar un retiro' });
+    }
 
-    const destino = usuario.aliasRetiro
-      ? ` → ${usuario.aliasRetiro}`
-      : '';
+    const solicitud = await SolicitudRetiro.create({
+      usuarioId: req.user.id,
+      monto,
+      alias: usuario.aliasRetiro.trim(),
+      estado: 'pendiente',
+    }, { transaction: t });
 
     const saldoNuevo = await mover(
       req.user.id,
       -monto,
       'retiro',
-      `Retiro de fondos${destino}: $${monto.toLocaleString('es-AR')}`,
+      `Solicitud de retiro a ${usuario.aliasRetiro.trim()}: $${monto.toLocaleString('es-AR')}`,
       null,
       t
     );
 
     await t.commit();
-    res.json({ saldoNuevo, mensaje: `Se retiraron $${monto.toLocaleString('es-AR')} de tu billetera` });
+    res.json({
+      saldoNuevo,
+      solicitud: {
+        ...solicitud.toJSON(),
+        monto: parseFloat(solicitud.monto),
+      },
+      mensaje: 'Solicitud de retiro enviada. El admin la va a revisar y transferir; puede demorar.',
+    });
   } catch (err) {
     await t.rollback();
     console.error(err);
@@ -359,6 +384,125 @@ const retirarSocio = async (req, res) => {
   }
 };
 
+// GET /wallet/admin/retiros  (solo admin)
+// Lista de solicitudes de retiro de comerciantes/deliverys (pendientes primero).
+const listarRetirosAdmin = async (req, res) => {
+  try {
+    const retiros = await SolicitudRetiro.findAll({
+      include: [{
+        model: User,
+        as: 'usuario',
+        attributes: ['id', 'nombre', 'email', 'rol', 'aliasRetiro'],
+      }],
+      order: [
+        [sequelize.literal("CASE WHEN estado = 'pendiente' THEN 0 ELSE 1 END"), 'ASC'],
+        ['createdAt', 'DESC'],
+      ],
+      limit: 150,
+    });
+
+    res.json(retiros.map(r => ({ ...r.toJSON(), monto: parseFloat(r.monto) })));
+  } catch (err) {
+    console.error('[wallet] listarRetirosAdmin error:', err.message || err);
+    res.status(500).json({ error: 'Error al obtener los retiros' });
+  }
+};
+
+// PATCH /wallet/admin/retiros/:id/pagar  (solo admin)
+// El admin confirma que transfirió el dinero desde su banco al alias del usuario.
+const pagarRetiro = async (req, res) => {
+  try {
+    const solicitud = await SolicitudRetiro.findByPk(req.params.id);
+    if (!solicitud) return res.status(404).json({ error: 'Solicitud de retiro no encontrada' });
+    if (solicitud.estado !== 'pendiente') {
+      return res.status(400).json({ error: 'La solicitud ya fue procesada' });
+    }
+
+    await solicitud.update({
+      estado: 'pagado',
+      resueltoPorId: req.user.id,
+      resueltoEn: new Date(),
+    });
+
+    crearNotificacion(solicitud.usuarioId, {
+      tipo: 'billetera',
+      emoji: '✅',
+      titulo: 'Retiro pagado',
+      mensaje: `Transferimos $${parseFloat(solicitud.monto).toLocaleString('es-AR')} a ${solicitud.alias}`,
+      data: { solicitudRetiroId: solicitud.id },
+    }).catch(console.error);
+
+    res.json({
+      ok: true,
+      solicitud: { ...solicitud.toJSON(), monto: parseFloat(solicitud.monto) },
+    });
+  } catch (err) {
+    console.error('[wallet] pagarRetiro error:', err.message || err);
+    res.status(500).json({ error: 'Error al marcar el retiro como pagado' });
+  }
+};
+
+// PATCH /wallet/admin/retiros/:id/rechazar  (solo admin)
+// Body: { motivo? }. Devuelve el saldo al usuario (el monto estaba retenido).
+const rechazarRetiro = async (req, res) => {
+  const t = await sequelize.transaction();
+  try {
+    const solicitud = await SolicitudRetiro.findByPk(req.params.id, {
+      transaction: t,
+      lock: t.LOCK.UPDATE,
+    });
+    if (!solicitud) {
+      await t.rollback();
+      return res.status(404).json({ error: 'Solicitud de retiro no encontrada' });
+    }
+    if (solicitud.estado !== 'pendiente') {
+      await t.rollback();
+      return res.status(400).json({ error: 'La solicitud ya fue procesada' });
+    }
+
+    const motivo = (req.body?.motivo || '').trim() || null;
+    const monto = parseFloat(solicitud.monto);
+
+    await solicitud.update({
+      estado: 'rechazado',
+      motivoRechazo: motivo,
+      resueltoPorId: req.user.id,
+      resueltoEn: new Date(),
+    }, { transaction: t });
+
+    const saldoNuevo = await mover(
+      solicitud.usuarioId,
+      monto,
+      'ajuste',
+      `Reintegro retiro rechazado: $${monto.toLocaleString('es-AR')}`,
+      null,
+      t
+    );
+
+    await t.commit();
+
+    crearNotificacion(solicitud.usuarioId, {
+      tipo: 'billetera',
+      emoji: '↩️',
+      titulo: 'Retiro rechazado',
+      mensaje: motivo
+        ? `Te devolvimos $${monto.toLocaleString('es-AR')} a tu billetera. Motivo: ${motivo}`
+        : `Te devolvimos $${monto.toLocaleString('es-AR')} a tu billetera.`,
+      data: { solicitudRetiroId: solicitud.id },
+    }).catch(console.error);
+
+    res.json({
+      ok: true,
+      saldoNuevo,
+      solicitud: { ...solicitud.toJSON(), monto },
+    });
+  } catch (err) {
+    await t.rollback();
+    console.error('[wallet] rechazarRetiro error:', err.message || err);
+    res.status(500).json({ error: 'Error al rechazar el retiro' });
+  }
+};
+
 module.exports = {
   miBilletera,
   resumenAdmin,
@@ -371,4 +515,7 @@ module.exports = {
   guardarSocio,
   eliminarSocio,
   retirarSocio,
+  listarRetirosAdmin,
+  pagarRetiro,
+  rechazarRetiro,
 };
