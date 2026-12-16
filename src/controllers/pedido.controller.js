@@ -427,6 +427,16 @@ const cambiarEstado = async (req, res) => {
     if (estado === 'entregado') updates.horaEntregaReal = new Date();
     if (estado === 'cancelado' && motivoCancelacion) updates.motivoCancelacion = motivoCancelacion;
 
+    // Si se cancela un pedido por transferencia ya pagado/informado, queda
+    // una devolución pendiente al cliente para que el admin la resuelva.
+    const reembolsoCancelacion =
+      estado === 'cancelado' &&
+      pedido.metodoPago === 'transferencia' &&
+      ['pagado', 'informado'].includes(pedido.pagoEstado)
+        ? parseFloat(pedido.total) || 0
+        : 0;
+    if (reembolsoCancelacion > 0) updates.reembolsoPendiente = reembolsoCancelacion;
+
     await pedido.update(updates, { transaction: t });
     await t.commit();
 
@@ -527,6 +537,57 @@ const cambiarEstado = async (req, res) => {
     const notifCfg = NOTIF_CLIENTE[estado];
     if (notifCfg) {
       crearNotificacion(pedido.clienteId, { tipo: 'pedido', ...notifCfg, data: { pedidoId: pedido.id } }).catch(console.error);
+    }
+
+    // Avisar al comerciante (y admin) cuando se cancela un pedido
+    if (estado === 'cancelado') {
+      try {
+        const comercioPedido = await Comercio.findByPk(pedido.comercioId, { attributes: ['id', 'usuarioId', 'nombre'] });
+        const clientePedido = await User.findByPk(pedido.clienteId, { attributes: ['nombre'] });
+        const quien = rol === 'cliente' ? `El cliente ${clientePedido?.nombre || ''}`.trim() : 'Se';
+        const motivoTxt = motivoCancelacion ? `: ${motivoCancelacion}` : '';
+        const reembolsoTxt = reembolsoCancelacion > 0
+          ? ` Hay que devolver $${reembolsoCancelacion.toLocaleString('es-AR')} al cliente.`
+          : '';
+        const mensajeComercio = `${quien} canceló el pedido #${pedido.numeroPedido}${motivoTxt}.${reembolsoTxt}`;
+        const tituloComercio = reembolsoCancelacion > 0 ? 'Pedido cancelado — devolución pendiente' : 'Pedido cancelado';
+        const emoji = reembolsoCancelacion > 0 ? '⚠️' : '❌';
+
+        if (comercioPedido?.usuarioId) {
+          await crearNotificacion(comercioPedido.usuarioId, {
+            tipo: 'pedido',
+            emoji,
+            titulo: tituloComercio,
+            mensaje: mensajeComercio,
+            data: { pedidoId: pedido.id, screen: 'PedidosActivos' },
+          });
+          const dueno = await User.findByPk(comercioPedido.usuarioId, { attributes: ['fcmToken'] });
+          if (dueno?.fcmToken) {
+            sendPush(dueno.fcmToken, `${emoji} ${tituloComercio}`, mensajeComercio, { pedidoId: pedido.id }).catch(console.error);
+          }
+          if (io) {
+            io.to(`user:${comercioPedido.usuarioId}`).emit('pedido:cancelado', {
+              pedidoId: pedido.id,
+              numeroPedido: pedido.numeroPedido,
+              motivo: motivoCancelacion || null,
+              reembolsoPendiente: reembolsoCancelacion,
+            });
+          }
+        }
+
+        const admins = await User.findAll({ where: { rol: 'admin' }, attributes: ['id'] });
+        for (const adminUser of admins) {
+          crearNotificacion(adminUser.id, {
+            tipo: 'pedido',
+            emoji,
+            titulo: tituloComercio,
+            mensaje: mensajeComercio,
+            data: { pedidoId: pedido.id },
+          }).catch(console.error);
+        }
+      } catch (notifErr) {
+        console.error('[cancelar] Error notificando cancelación:', notifErr.message || notifErr);
+      }
     }
 
     res.json({ id: pedido.id, numeroPedido: pedido.numeroPedido, estado: pedido.estado });
@@ -1043,12 +1104,29 @@ const editarItems = async (req, res) => {
         return res.status(400).json({ error: `Producto ${item.productoId} no disponible` });
       }
       const existente = detallesPrevios.find(d => d.productoId === producto.id);
-      const usaPrecioEspecial = producto.precioVariable || producto.vendePorPeso || producto.tieneVariantes;
-      const precioUnitario = (usaPrecioEspecial && existente)
-        ? parseFloat(existente.precioUnitario)
-        : parseFloat(producto.precio);
       const cantidad = Number(item.cantidad) || 0;
-      const itemSubtotal = round2(precioUnitario * cantidad);
+      let itemSubtotal;
+      let precioUnitario;
+
+      if (producto.precioVariable && item.variantes?.length) {
+        // Igual que al crear el pedido: precio según cada variante en la DB
+        const variantesDB = await VarianteProducto.findAll({
+          where: { productoId: producto.id },
+          transaction: t,
+        });
+        const precioMap = {};
+        variantesDB.forEach(v => { precioMap[v.id] = parseFloat(v.precio) || 0; });
+        itemSubtotal = round2(
+          item.variantes.reduce((sum, v) => sum + (precioMap[v.varianteId] || 0) * (Number(v.cantidad) || 0), 0)
+        );
+        precioUnitario = itemSubtotal;
+      } else if (producto.precioVariable && existente) {
+        precioUnitario = parseFloat(existente.precioUnitario);
+        itemSubtotal = round2(precioUnitario * cantidad);
+      } else {
+        precioUnitario = parseFloat(producto.precio);
+        itemSubtotal = round2(precioUnitario * cantidad);
+      }
       subtotal = round2(subtotal + itemSubtotal);
       detallesData.push({
         pedidoId: pedido.id,

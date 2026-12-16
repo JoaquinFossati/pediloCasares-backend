@@ -7,14 +7,27 @@ async function sendPush(tokens, title, body, data = {}) {
     .filter(t => t && Expo.isExpoPushToken(t));
   if (!valid.length) return;
 
-  const messages = valid.map(to => ({ to, sound: 'default', title, body, data }));
+  const messages = valid.map(to => ({
+    to,
+    sound: 'default',
+    title,
+    body,
+    data,
+    priority: 'high',
+    channelId: 'default',
+  }));
   const chunks = expo.chunkPushNotifications(messages);
 
   for (const chunk of chunks) {
     try {
-      await expo.sendPushNotificationsAsync(chunk);
+      const tickets = await expo.sendPushNotificationsAsync(chunk);
+      (tickets || []).forEach((ticket, i) => {
+        if (ticket.status === 'error') {
+          console.error('[push] Error al enviar a', valid[i], '-', ticket.message || ticket.details?.error || JSON.stringify(ticket.details));
+        }
+      });
     } catch (err) {
-      console.error('Push error:', err.message);
+      console.error('[push] Push error:', err.message || err);
     }
   }
 }
