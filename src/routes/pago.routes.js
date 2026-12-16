@@ -17,6 +17,9 @@ router.get('/info-cuenta', authenticate, pagoController.infoCuenta);
 router.post('/mp/preferencia', authenticate, authorize('cliente'), pagoController.crearPreferencia);
 
 // ── Pagos manuales ─────────────────────────────────────────────────────────
+// Cliente avisa que ya hizo la transferencia manual
+router.patch('/:pedidoId/informar-transferencia', authenticate, authorize('cliente'), pagoController.informarTransferencia);
+
 // Comerciante/admin confirma que recibió la transferencia
 router.patch('/:pedidoId/confirmar', authenticate, authorize('comerciante', 'admin'), pagoController.confirmarManual);
 

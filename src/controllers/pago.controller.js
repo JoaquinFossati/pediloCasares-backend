@@ -15,6 +15,12 @@ const crearPreferencia = async (req, res) => {
   const { pedidoId } = req.body;
   const clienteId    = req.user.id;
 
+  // Pago automático con MercadoPago deshabilitado: la comisión de MP supera
+  // la comisión de la plataforma. Los pedidos se pagan por transferencia manual.
+  return res.status(410).json({
+    error: 'El pago automático con MercadoPago está deshabilitado. Transferí al alias/CBU y avisá desde la app.',
+  });
+
   try {
     const pedido = await Pedido.findOne({ where: { id: pedidoId, clienteId } });
     if (!pedido)                          return res.status(404).json({ error: 'Pedido no encontrado' });
@@ -189,6 +195,46 @@ const infoCuenta = (req, res) => {
   });
 };
 
+// ── PATCH /pagos/:pedidoId/informar-transferencia ───────────────────────────
+// Cliente avisa que ya transfirió. El pedido queda "informado" para que el
+// comerciante/admin verifique el ingreso en la cuenta y confirme el pago.
+const informarTransferencia = async (req, res) => {
+  const { pedidoId } = req.params;
+  const clienteId    = req.user.id;
+
+  try {
+    const pedido = await Pedido.findOne({ where: { id: pedidoId, clienteId } });
+    if (!pedido) return res.status(404).json({ error: 'Pedido no encontrado' });
+    if (pedido.metodoPago !== 'transferencia') {
+      return res.status(400).json({ error: 'Este pedido no es por transferencia' });
+    }
+    if (pedido.pagoEstado === 'pagado') {
+      return res.json({ ok: true, pagoEstado: 'pagado' });
+    }
+
+    if (pedido.pagoEstado !== 'informado') {
+      await pedido.update({ pagoEstado: 'informado' });
+    }
+
+    const io = getIO();
+    if (io) {
+      const { Comercio } = require('../models');
+      const comercio = await Comercio.findByPk(pedido.comercioId, { attributes: ['usuarioId'] });
+      if (comercio?.usuarioId) {
+        io.to(`user:${comercio.usuarioId}`).emit('pago:informado', {
+          pedidoId: pedido.id,
+          numeroPedido: pedido.numeroPedido,
+        });
+      }
+    }
+
+    res.json({ ok: true, pagoEstado: 'informado' });
+  } catch (err) {
+    console.error('[pago] informarTransferencia error:', err.message || err);
+    res.status(500).json({ error: 'No se pudo informar la transferencia' });
+  }
+};
+
 // ── PATCH /pagos/:pedidoId/confirmar ─────────────────────────────────────
 // Comerciante o admin confirma un pago manual (transferencia bancaria)
 const confirmarManual = async (req, res) => {
@@ -251,4 +297,4 @@ const rechazarManual = async (req, res) => {
   }
 };
 
-module.exports = { crearPreferencia, webhook, back, infoCuenta, confirmarManual, rechazarManual };
+module.exports = { crearPreferencia, webhook, back, infoCuenta, informarTransferencia, confirmarManual, rechazarManual };
