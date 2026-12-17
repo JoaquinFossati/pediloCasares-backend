@@ -3,6 +3,8 @@ const {
   actualizarComisionGlobal,
   obtenerCostoEnvioGlobal,
   actualizarCostoEnvioGlobal,
+  obtenerServicioTecnico,
+  actualizarServicioTecnico,
 } = require('../services/configuracion.service');
 
 const obtener = async (req, res) => {
@@ -36,4 +38,30 @@ const actualizarCostoEnvio = async (req, res) => {
   }
 };
 
-module.exports = { obtener, actualizarComision, actualizarCostoEnvio };
+const obtenerServicioTecnicoPublico = async (req, res) => {
+  try {
+    const data = await obtenerServicioTecnico();
+    res.json(data);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Error al obtener servicio técnico' });
+  }
+};
+
+const actualizarServicioTecnicoAdmin = async (req, res) => {
+  try {
+    const data = await actualizarServicioTecnico(req.body || {});
+    res.json(data);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Error al guardar servicio técnico' });
+  }
+};
+
+module.exports = {
+  obtener,
+  actualizarComision,
+  actualizarCostoEnvio,
+  obtenerServicioTecnico: obtenerServicioTecnicoPublico,
+  actualizarServicioTecnico: actualizarServicioTecnicoAdmin,
+};

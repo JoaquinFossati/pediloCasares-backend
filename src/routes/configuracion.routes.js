@@ -8,6 +8,11 @@ const validate = require('../middleware/validate.middleware');
 // La comisión general es pública (la app la usa para mostrar totales).
 router.get('/', controller.obtener);
 
+// Cartel de Servicio técnico: lectura pública (lo usa la app cliente),
+// configuración solo admin desde su perfil.
+router.get('/servicio-tecnico', controller.obtenerServicioTecnico);
+router.put('/servicio-tecnico', authenticate, authorize('admin'), controller.actualizarServicioTecnico);
+
 // Solo el admin puede cambiarla.
 router.put(
   '/comision',

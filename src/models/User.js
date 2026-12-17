@@ -86,6 +86,11 @@ const User = sequelize.define('User', {
     allowNull: true,
     comment: 'Última vez que el usuario hizo un request autenticado (usado para "clientes en línea")',
   },
+  // Redes sociales del perfil (principalmente admin: instagram/facebook/whatsapp/tiktok/web)
+  redesSociales: {
+    type: DataTypes.JSONB,
+    allowNull: true,
+  },
 }, {
   tableName: 'users',
   timestamps: true,

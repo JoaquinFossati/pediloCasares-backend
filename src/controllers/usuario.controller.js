@@ -1,5 +1,6 @@
 const { Op } = require('sequelize');
 const { User, Comercio, Pedido, Direccion } = require('../models');
+const { normalizarRedesSociales } = require('../utils/redesSociales');
 
 const obtenerPerfil = async (req, res) => {
   try {
@@ -15,11 +16,14 @@ const obtenerPerfil = async (req, res) => {
 
 const actualizarPerfil = async (req, res) => {
   try {
-    const { nombre, telefono, foto } = req.body;
+    const { nombre, telefono, foto, redesSociales } = req.body;
     const user = req.user;
     if (nombre !== undefined) user.nombre = nombre;
     if (telefono !== undefined) user.telefono = telefono;
     if (foto !== undefined) user.foto = foto;
+    if (redesSociales !== undefined) {
+      user.redesSociales = normalizarRedesSociales(redesSociales);
+    }
     await user.save();
     res.json(user);
   } catch (err) {

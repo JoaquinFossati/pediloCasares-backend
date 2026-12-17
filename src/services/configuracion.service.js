@@ -107,6 +107,38 @@ const invalidarCache = () => {
   cacheCostoEnvioGlobal = null;
 };
 
+// Configuración del cartel de "Servicio técnico" (se muestra a los clientes
+// y lo edita el admin desde su perfil).
+const CLAVES_SERVICIO_TECNICO = {
+  texto: 'servicio_tecnico_texto',
+  instagram: 'servicio_tecnico_instagram',
+  facebook: 'servicio_tecnico_facebook',
+  whatsapp: 'servicio_tecnico_whatsapp',
+};
+
+const obtenerServicioTecnico = async () => {
+  const salida = {};
+  for (const [campo, clave] of Object.entries(CLAVES_SERVICIO_TECNICO)) {
+    try {
+      const fila = await Configuracion.findByPk(clave);
+      salida[campo] = fila?.valor || '';
+    } catch {
+      salida[campo] = '';
+    }
+  }
+  return salida;
+};
+
+const actualizarServicioTecnico = async (datos = {}) => {
+  const limites = { texto: 220, instagram: 160, facebook: 160, whatsapp: 40 };
+  for (const [campo, clave] of Object.entries(CLAVES_SERVICIO_TECNICO)) {
+    if (datos[campo] === undefined) continue;
+    const valor = String(datos[campo] ?? '').trim().slice(0, limites[campo]);
+    await Configuracion.upsert({ clave, valor });
+  }
+  return obtenerServicioTecnico();
+};
+
 module.exports = {
   CLAVE_COMISION_GLOBAL,
   CLAVE_COSTO_ENVIO_GLOBAL,
@@ -119,4 +151,6 @@ module.exports = {
   actualizarCostoEnvioGlobal,
   resolverCostoEnvio,
   invalidarCache,
+  obtenerServicioTecnico,
+  actualizarServicioTecnico,
 };

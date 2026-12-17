@@ -469,5 +469,52 @@ describe('ciclo de pedido y reparto de dinero', () => {
     expect(notiCliente).toBeTruthy();
   });
 
+  test('perfil: redes sociales en admin/comercio y configuracion de servicio tecnico', async () => {
+    const perfilAdmin = await api('PATCH', '/usuarios/perfil', {
+      token: tokens.admin,
+      body: {
+        redesSociales: {
+          instagram: '@pinto',
+          facebook: 'https://facebook.com/pinto',
+          whatsapp: '5492390123456',
+          tiktok: '',
+          web: 'pinto.com.ar',
+        },
+      },
+    });
+    expect(perfilAdmin.redesSociales).toEqual({
+      instagram: '@pinto',
+      facebook: 'https://facebook.com/pinto',
+      whatsapp: '5492390123456',
+      web: 'pinto.com.ar',
+    });
+
+    const servicio = await api('PUT', '/configuracion/servicio-tecnico', {
+      token: tokens.admin,
+      body: { texto: 'Escribinos por ayuda', instagram: '@soporte', whatsapp: '5492390000000' },
+    });
+    expect(servicio.instagram).toBe('@soporte');
+    const publico = await api('GET', '/configuracion/servicio-tecnico');
+    expect(publico.texto).toBe('Escribinos por ayuda');
+    expect(publico.whatsapp).toBe('5492390000000');
+
+    const errNoAdmin = await api('PUT', '/configuracion/servicio-tecnico', {
+      token: tokens.cliente,
+      body: { texto: 'no permitido' },
+    }).then(() => null).catch((e) => e);
+    expect(errNoAdmin?.status).toBe(403);
+
+    const comercioActualizado = await api('PATCH', `/comercios/${HORAS.comercio.id}`, {
+      token: tokens.comerciante,
+      body: { redesSociales: { instagram: '@comerciotest', whatsapp: '5492390111111', campoRaro: 'x' } },
+    });
+    expect(comercioActualizado.redesSociales).toEqual({
+      instagram: '@comerciotest',
+      whatsapp: '5492390111111',
+    });
+    const comercioPublico = await api('GET', `/comercios/${HORAS.comercio.id}`);
+    expect(comercioPublico.redesSociales.instagram).toBe('@comerciotest');
+  });
+
 });
 

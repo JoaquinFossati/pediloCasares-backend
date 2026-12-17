@@ -93,6 +93,11 @@ const Comercio = sequelize.define('Comercio', {
   colorFondo:   { type: DataTypes.STRING(9), allowNull: true },  // ej: "#FFFFFF"
   colorTexto:   { type: DataTypes.STRING(9), allowNull: true },  // ej: "#212121"
   colorAccento: { type: DataTypes.STRING(9), allowNull: true },  // ej: "#2D6CDF"
+  // Redes sociales del comercio: { instagram, facebook, whatsapp, tiktok, web }
+  redesSociales: {
+    type: DataTypes.JSONB,
+    allowNull: true,
+  },
 }, {
   tableName: 'comercios',
   timestamps: true,

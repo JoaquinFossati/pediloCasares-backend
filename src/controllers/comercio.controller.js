@@ -3,6 +3,7 @@ const { crearNotificacion } = require('../services/notificacion.service');
 const { Op } = require('sequelize');
 const { obtenerComisionGlobal, resolverComisionPorcentaje,
         obtenerCostoEnvioGlobal, resolverCostoEnvio } = require('../services/configuracion.service');
+const { normalizarRedesSociales } = require('../utils/redesSociales');
 
 // '' o null significa "heredar la comisión general de la plataforma".
 const normalizarComision = (valor) => {
@@ -80,7 +81,8 @@ const obtener = async (req, res) => {
 const crear = async (req, res) => {
   try {
     const { nombre, descripcion, direccion, latitud, longitud, telefono,
-            horarioApertura, horarioCierre, costoEnvio, comisionPorcentaje, zonaCobertura } = req.body;
+            horarioApertura, horarioCierre, costoEnvio, comisionPorcentaje, zonaCobertura,
+            redesSociales } = req.body;
 
     const usuarioId = req.user.rol === 'admin' ? (req.body.usuarioId || req.user.id) : req.user.id;
 
@@ -90,6 +92,7 @@ const crear = async (req, res) => {
       costoEnvio: normalizarCostoEnvio(costoEnvio),
       comisionPorcentaje: normalizarComision(comisionPorcentaje),
       zonaCobertura, usuarioId,
+      redesSociales: normalizarRedesSociales(redesSociales),
     });
     comercio.setDataValue('comisionPorcentajeEfectivo', await resolverComisionPorcentaje(comercio));
     comercio.setDataValue('costoEnvioEfectivo', await resolverCostoEnvio(comercio));
@@ -113,14 +116,15 @@ const actualizar = async (req, res) => {
     // ajustar el costo de envío y la comisión; el resto lo ve en modo lectura.
     const camposComunes = ['nombre', 'descripcion', 'foto', 'logo', 'tipo', 'direccion', 'latitud', 'longitud',
                            'telefono', 'horarioApertura', 'horarioCierre', 'horariosSemana',
-                           'colorFondo', 'colorTexto', 'colorAccento'];
+                           'colorFondo', 'colorTexto', 'colorAccento', 'redesSociales'];
     const campos = req.user.rol === 'admin'
-      ? ['costoEnvio', 'comisionPorcentaje']
+      ? ['costoEnvio', 'comisionPorcentaje', 'redesSociales']
       : camposComunes;
     campos.forEach(c => {
       if (req.body[c] !== undefined) {
         if (c === 'comisionPorcentaje')        comercio[c] = normalizarComision(req.body[c]);
         else if (c === 'costoEnvio')           comercio[c] = normalizarCostoEnvio(req.body[c]);
+        else if (c === 'redesSociales')        comercio[c] = normalizarRedesSociales(req.body[c]);
         else                                   comercio[c] = req.body[c];
       }
     });

@@ -611,14 +611,19 @@ const cambiarEstado = async (req, res) => {
         const reembolsoTxt = reembolsoCancelacion > 0
           ? ` Hay que devolver $${reembolsoCancelacion.toLocaleString('es-AR')} al cliente.`
           : '';
-        const mensajeComercio = `${quien} canceló el pedido #${pedido.numeroPedido}${motivoTxt}.${reembolsoTxt}`;
-        const tituloComercio = reembolsoCancelacion > 0 ? 'Pedido cancelado — devolución pendiente' : 'Pedido cancelado';
-        const emoji = reembolsoCancelacion > 0 ? '⚠️' : '❌';
+        // Al comerciante NO se le informa el monto a devolver: la devolución
+        // la gestiona y paga el administrador.
+        const mensajeComercio = `${quien} canceló el pedido #${pedido.numeroPedido}${motivoTxt}.`;
+        const mensajeAdmin = `${mensajeComercio}${reembolsoTxt}`;
+        const tituloComercio = 'Pedido cancelado';
+        const tituloAdmin = reembolsoCancelacion > 0 ? 'Pedido cancelado — devolución pendiente' : 'Pedido cancelado';
+        const emojiComercio = '❌';
+        const emojiAdmin = reembolsoCancelacion > 0 ? '⚠️' : '❌';
 
         if (comercioPedido?.usuarioId) {
           await crearNotificacion(comercioPedido.usuarioId, {
             tipo: 'pedido',
-            emoji,
+            emoji: emojiComercio,
             titulo: tituloComercio,
             mensaje: mensajeComercio,
             data: { pedidoId: pedido.id, screen: 'Historial' },
@@ -628,7 +633,6 @@ const cambiarEstado = async (req, res) => {
               pedidoId: pedido.id,
               numeroPedido: pedido.numeroPedido,
               motivo: motivoCancelacion || null,
-              reembolsoPendiente: reembolsoCancelacion,
             });
           }
         }
@@ -637,9 +641,9 @@ const cambiarEstado = async (req, res) => {
         for (const adminUser of admins) {
           crearNotificacion(adminUser.id, {
             tipo: 'pedido',
-            emoji,
-            titulo: tituloComercio,
-            mensaje: mensajeComercio,
+            emoji: emojiAdmin,
+            titulo: tituloAdmin,
+            mensaje: mensajeAdmin,
             data: {
               pedidoId: pedido.id,
               screen: solicitudCancelacion ? 'DevolucionPago' : 'HistorialAdmin',
@@ -1344,12 +1348,16 @@ const editarItems = async (req, res) => {
     }
 
     if (avisoReembolso) {
-      const mensaje = `Pedido #${pedido.numeroPedido}: el cliente modificó el pedido. Hay que devolver $${nuevoReembolso.toLocaleString('es-AR')} al cliente.`;
+      const mensajeAdmin = `Pedido #${pedido.numeroPedido}: el cliente modificó el pedido. Hay que devolver $${nuevoReembolso.toLocaleString('es-AR')} al cliente.`;
+      const mensajeCliente = `Por el cambio del pedido #${pedido.numeroPedido} te corresponde una devolución de $${nuevoReembolso.toLocaleString('es-AR')}.`;
+
+      // Al comerciante solo se le avisa que el cliente pidió una devolución;
+      // el monto y el pago los gestiona el administrador.
       crearNotificacion(comercio.usuarioId, {
         tipo: 'pedido',
-        emoji: '⚠️',
-        titulo: 'Devolución pendiente',
-        mensaje,
+        emoji: '✏️',
+        titulo: 'Pedido modificado',
+        mensaje: `El cliente modificó el pedido #${pedido.numeroPedido} y solicitó una devolución. La gestiona el administrador.`,
         data: { pedidoId: pedido.id, screen: 'PedidosActivos' },
       }).catch(console.error);
 
@@ -1357,7 +1365,7 @@ const editarItems = async (req, res) => {
         tipo: 'pedido',
         emoji: '💸',
         titulo: 'Devolución a tu favor',
-        mensaje: `Por el cambio del pedido #${pedido.numeroPedido} te corresponde una devolución de $${nuevoReembolso.toLocaleString('es-AR')}.`,
+        mensaje: mensajeCliente,
         data: { pedidoId: pedido.id, screen: 'Tracking' },
       }).catch(console.error);
 
@@ -1367,7 +1375,7 @@ const editarItems = async (req, res) => {
           tipo: 'pedido',
           emoji: '⚠️',
           titulo: 'Devolución pendiente',
-          mensaje,
+          mensaje: mensajeAdmin,
           data: {
             pedidoId: pedido.id,
             screen: solicitudDevolucion ? 'DevolucionPago' : 'HistorialAdmin',
@@ -1379,7 +1387,6 @@ const editarItems = async (req, res) => {
       if (io) {
         io.to(`user:${comercio.usuarioId}`).emit('reembolso:pendiente', {
           pedidoId: pedido.id,
-          monto: nuevoReembolso,
         });
       }
     }
