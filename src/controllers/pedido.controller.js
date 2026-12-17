@@ -2,7 +2,7 @@ const { Op } = require('sequelize');
 const sequelize = require('../config/database');
 const { Pedido, DetallePedido, Producto, Comercio, User, VarianteProducto, Cupon, SolicitudDevolucion } = require('../models');
 const { sendPush } = require('../utils/notifications');
-const { acreditarPagoAdmin, distribuirPedido, distribuirRetiroOnline, distribuirRetiroEfectivo } = require('../services/wallet.service');
+const { acreditarPagoAdmin, distribuirPedido, distribuirRetiroOnline, distribuirRetiroEfectivo, debitarDevolucionAdmin } = require('../services/wallet.service');
 const { crearNotificacion } = require('../services/notificacion.service');
 const { sincronizarSolicitudDevolucion, marcarSolicitudPagadaPorPedido } = require('../services/devolucion.service');
 const { calcularComision, calcularTotalPedido, calcularEfectivoARendir } = require('../utils/money');
@@ -400,7 +400,7 @@ const cambiarEstado = async (req, res) => {
     const { estado, motivoCancelacion } = req.body;
     const { id: userId, rol } = req.user;
 
-    const pedido = await Pedido.findByPk(req.params.id, { transaction: t });
+    const pedido = await Pedido.findByPk(req.params.id, { transaction: t, lock: t.LOCK.UPDATE });
     if (!pedido) {
       await t.rollback();
       return res.status(404).json({ error: 'Pedido no encontrado' });
@@ -533,7 +533,6 @@ const cambiarEstado = async (req, res) => {
         // Comerciante cobró en mano → solo debe la comisión al admin
         try {
           await distribuirRetiroEfectivo(pedidoConComercio);
-          await pedido.update({ pagoDistribuido: true });
           crearNotificacion(pedidoConComercio.comercio.usuarioId, {
             tipo:    'wallet',
             emoji:   '💸',
@@ -548,7 +547,6 @@ const cambiarEstado = async (req, res) => {
         // Transferencia/online → admin recibió el pago, distribuye al comerciante
         try {
           await distribuirRetiroOnline(pedidoConComercio);
-          await pedido.update({ pagoDistribuido: true });
           crearNotificacion(pedidoConComercio.comercio.usuarioId, {
             tipo:    'wallet',
             emoji:   '💰',
@@ -589,12 +587,13 @@ const cambiarEstado = async (req, res) => {
     }
 
     // Notificación al cliente (in-app + push en un solo envío)
+    // Los mensajes al cliente nunca incluyen el número/ID del pedido.
     const NOTIF_CLIENTE = {
-      preparando: { emoji: '👨‍🍳', titulo: 'Pedido en preparación', mensaje: `Tu pedido #${pedido.numeroPedido} está en preparación` },
-      listo:      { emoji: pedido.tipoEntrega === 'retiro' ? '✅' : '⏳', titulo: pedido.tipoEntrega === 'retiro' ? 'Listo para retirar' : 'Pedido listo', mensaje: pedido.tipoEntrega === 'retiro' ? `Tu pedido #${pedido.numeroPedido} está listo para retirar en el local` : `Tu pedido #${pedido.numeroPedido} está esperando al repartidor` },
-      en_entrega: { emoji: '🛵', titulo: 'En camino', mensaje: `Tu pedido #${pedido.numeroPedido} ya va en camino` },
-      entregado:  { emoji: '🎉', titulo: '¡Pedido entregado!', mensaje: `Tu pedido #${pedido.numeroPedido} fue entregado.` },
-      cancelado:  { emoji: '❌', titulo: 'Pedido cancelado', mensaje: `Tu pedido #${pedido.numeroPedido} fue cancelado${motivoCancelacion ? ': ' + motivoCancelacion : ''}` },
+      preparando: { emoji: '👨‍🍳', titulo: 'Pedido en preparación', mensaje: 'Tu pedido está en preparación' },
+      listo:      { emoji: pedido.tipoEntrega === 'retiro' ? '✅' : '⏳', titulo: pedido.tipoEntrega === 'retiro' ? 'Listo para retirar' : 'Pedido listo', mensaje: pedido.tipoEntrega === 'retiro' ? 'Tu pedido está listo para retirar en el local' : 'Tu pedido está esperando al repartidor' },
+      en_entrega: { emoji: '🛵', titulo: 'En camino', mensaje: 'Tu pedido ya va en camino' },
+      entregado:  { emoji: '🎉', titulo: '¡Pedido entregado!', mensaje: 'Tu pedido fue entregado.' },
+      cancelado:  { emoji: '❌', titulo: 'Pedido cancelado', mensaje: `Tu pedido fue cancelado${motivoCancelacion ? ': ' + motivoCancelacion : ''}` },
     };
     const notifCfg = NOTIF_CLIENTE[estado];
     if (notifCfg) {
@@ -730,7 +729,7 @@ const aceptarDelivery = async (req, res) => {
       tipo:    'pedido',
       emoji:   '🛵',
       titulo:  'Repartidor asignado',
-      mensaje: `Un repartidor tomó tu pedido #${pedido.numeroPedido} y va hacia el comercio.`,
+      mensaje: 'Un repartidor tomó tu pedido y va hacia el comercio.',
       data:    { pedidoId: pedido.id, screen: 'Tracking' },
     }).catch(console.error);
 
@@ -765,7 +764,7 @@ const confirmarRetiro = async (req, res) => {
       tipo:    'pedido',
       emoji:   '🛵',
       titulo:  'Tu pedido va en camino',
-      mensaje: `El repartidor ya salió con tu pedido #${pedido.numeroPedido}`,
+      mensaje: 'El repartidor ya salió con tu pedido',
       data:    { pedidoId: pedido.id, screen: 'Tracking' },
     }).catch(console.error);
 
@@ -789,35 +788,53 @@ const confirmarRetiro = async (req, res) => {
 };
 
 const confirmarEntrega = async (req, res) => {
+  const t = await sequelize.transaction();
+  let pedido;
   try {
-    const pedido = await Pedido.findByPk(req.params.id, {
-      include: [{ model: Comercio, as: 'comercio', attributes: ['id', 'usuarioId', 'comisionPorcentaje'] }],
+    pedido = await Pedido.findByPk(req.params.id, {
+      transaction: t,
+      lock: t.LOCK.UPDATE,
     });
-    if (!pedido) return res.status(404).json({ error: 'Pedido no encontrado' });
-    if (pedido.deliveryId !== req.user.id) return res.status(403).json({ error: 'Sin permiso' });
-    if (pedido.estado !== 'en_entrega') return res.status(400).json({ error: 'El pedido no está en camino' });
+    if (!pedido) {
+      await t.rollback();
+      return res.status(404).json({ error: 'Pedido no encontrado' });
+    }
+    if (pedido.deliveryId !== req.user.id) {
+      await t.rollback();
+      return res.status(403).json({ error: 'Sin permiso' });
+    }
+    if (pedido.estado !== 'en_entrega') {
+      await t.rollback();
+      return res.status(400).json({ error: 'El pedido no está en camino' });
+    }
     if (String(pedido.codigoEntrega) !== String(req.body.codigo)) {
+      await t.rollback();
       return res.status(400).json({ error: 'Código incorrecto' });
     }
 
     // Para pedidos de transferencia, el pago debe estar confirmado antes de entregar
     if (pedido.metodoPago === 'transferencia' && pedido.pagoEstado !== 'pagado') {
+      await t.rollback();
       return res.status(400).json({
         error: 'El pago aún no fue confirmado. El comerciante o admin debe confirmar la transferencia antes de entregar.',
       });
     }
 
-    await pedido.update({ estado: 'entregado', horaEntregaReal: new Date() });
+    await pedido.update({ estado: 'entregado', horaEntregaReal: new Date() }, { transaction: t });
+    await t.commit();
+  } catch (err) {
+    if (!t.finished) await t.rollback();
+    console.error(err);
+    return res.status(500).json({ error: 'Error al confirmar entrega' });
+  }
 
-    // Distribuir fondos en billeteras
-    let distribucionOk = false;
+  try {
+    // Distribuir fondos en billeteras (idempotente y atómico; marca pagoDistribuido)
     try {
       await distribuirPedido(pedido);
-      distribucionOk = true;
     } catch (walletErr) {
       console.error('[wallet] Fallo en distribución (no revierte entrega):', walletErr.message);
     }
-    await pedido.update({ pagoDistribuido: distribucionOk });
 
     const io = req.app.get('io');
     if (io) {
@@ -831,15 +848,18 @@ const confirmarEntrega = async (req, res) => {
       tipo:    'pedido',
       emoji:   '🎉',
       titulo:  '¡Pedido entregado!',
-      mensaje: `Tu pedido #${pedido.numeroPedido} fue entregado.`,
+      mensaje: 'Tu pedido fue entregado.',
       data:    { pedidoId: pedido.id, screen: 'Tracking' },
     }).catch(console.error);
 
     // Notificaciones de wallet al comerciante y al delivery
-    if (pedido.comercio) {
+    const comercioPedido = await Comercio.findByPk(pedido.comercioId, {
+      attributes: ['id', 'usuarioId', 'comisionPorcentaje'],
+    });
+    if (comercioPedido) {
       const subtotal        = parseFloat(pedido.subtotal);
       const costoEnvio      = parseFloat(pedido.costoEnvio);
-      const comisionPct     = await resolverComisionPorcentaje(pedido.comercio);
+      const comisionPct     = await resolverComisionPorcentaje(comercioPedido);
       const esLegado        = pedido.comision === null || pedido.comision === undefined;
       const comision        = esLegado
         ? parseFloat((subtotal * comisionPct / 100).toFixed(2))
@@ -847,7 +867,7 @@ const confirmarEntrega = async (req, res) => {
       const comercianteNet  = esLegado
         ? parseFloat((subtotal - comision).toFixed(2))
         : subtotal;
-      crearNotificacion(pedido.comercio.usuarioId, {
+      crearNotificacion(comercioPedido.usuarioId, {
         tipo:    'wallet',
         emoji:   '💰',
         titulo:  'Pago acreditado',
@@ -1131,7 +1151,7 @@ const alertarLlegada = async (req, res) => {
         tipo:    'pedido',
         emoji:   '📍',
         titulo:  '¡Tu pedido llegó!',
-        mensaje: `El repartidor está en tu puerta con el pedido #${pedido.numeroPedido}`,
+        mensaje: 'El repartidor está en tu puerta con tu pedido',
         data:    { pedidoId: pedido.id, screen: 'Tracking' },
       });
 
@@ -1226,7 +1246,8 @@ const editarItems = async (req, res) => {
     }
 
     const costoEnvio = parseFloat(pedido.costoEnvio) || 0;
-    const descuento  = parseFloat(pedido.descuento) || 0;
+    // El cupón nunca puede superar el subtotal vigente (p.ej. si se quitan productos).
+    const descuento  = Math.min(parseFloat(pedido.descuento) || 0, subtotal);
     const comisionPct = await resolverComisionPorcentaje(pedido.comercio);
     const comision   = calcularComision(subtotal, comisionPct);
     const total      = calcularTotalPedido({ subtotal, costoEnvio, descuento, comision });
@@ -1294,6 +1315,7 @@ const editarItems = async (req, res) => {
     let solicitudDevolucion = null;
     await pedido.update({
       subtotal,
+      descuento,
       comision,
       total,
       pagoEstado: nuevoPagoEstado,
@@ -1349,7 +1371,7 @@ const editarItems = async (req, res) => {
 
     if (avisoReembolso) {
       const mensajeAdmin = `Pedido #${pedido.numeroPedido}: el cliente modificó el pedido. Hay que devolver $${nuevoReembolso.toLocaleString('es-AR')} al cliente.`;
-      const mensajeCliente = `Por el cambio del pedido #${pedido.numeroPedido} te corresponde una devolución de $${nuevoReembolso.toLocaleString('es-AR')}.`;
+      const mensajeCliente = `Por el cambio de tu pedido te corresponde una devolución de $${nuevoReembolso.toLocaleString('es-AR')}.`;
 
       // Al comerciante solo se le avisa que el cliente pidió una devolución;
       // el monto y el pago los gestiona el administrador.
@@ -1431,7 +1453,7 @@ const avisarPagoPendiente = async (req, res) => {
 
     await pedido.update({ alertaPagoEn: new Date() });
 
-    const mensaje = `El comerciante avisó que el pago del pedido #${pedido.numeroPedido} no fue confirmado. El pedido no se podrá entregar al delivery hasta acreditar el pago.`;
+    const mensaje = 'El comerciante avisó que el pago de tu pedido no fue confirmado. El pedido no se podrá entregar al delivery hasta acreditar el pago.';
     await crearNotificacion(pedido.clienteId, {
       tipo: 'pedido',
       emoji: '⚠️',
@@ -1455,24 +1477,51 @@ const avisarPagoPendiente = async (req, res) => {
 
 // POST /pedidos/:id/reembolso-resuelto  (admin)
 const marcarReembolsoResuelto = async (req, res) => {
+  const t = await sequelize.transaction();
   try {
-    const pedido = await Pedido.findByPk(req.params.id);
-    if (!pedido) return res.status(404).json({ error: 'Pedido no encontrado' });
-    if (!(parseFloat(pedido.reembolsoPendiente) > 0)) {
+    const pedido = await Pedido.findByPk(req.params.id, { transaction: t, lock: t.LOCK.UPDATE });
+    if (!pedido) {
+      await t.rollback();
+      return res.status(404).json({ error: 'Pedido no encontrado' });
+    }
+    const montoReembolso = round2(pedido.reembolsoPendiente);
+    if (!(montoReembolso > 0)) {
+      await t.rollback();
       return res.status(400).json({ error: 'Este pedido no tiene devolución pendiente' });
     }
-    const montoReembolso = parseFloat(pedido.reembolsoPendiente);
-    await pedido.update({ reembolsoPendiente: 0 });
-    await marcarSolicitudPagadaPorPedido({ pedidoId: pedido.id, adminId: req.user.id });
+
+    const updatesPedido = { reembolsoPendiente: 0 };
+    await marcarSolicitudPagadaPorPedido({ pedidoId: pedido.id, adminId: req.user.id, transaction: t });
+
+    // Si el pago original estaba acreditado en la billetera del admin, la
+    // devolución pagada al cliente se descuenta de su saldo.
+    if (pedido.pagoAcreditadoAdmin) {
+      await debitarDevolucionAdmin({
+        monto: montoReembolso,
+        descripcion: `Devolución a cliente pedido #${pedido.numeroPedido}`,
+        pedidoId: pedido.id,
+      }, t);
+    } else {
+      // Pago no acreditado aún (p.ej. "informado"): al confirmarlo solo se
+      // acredita el total vigente, ya que se devolvió la diferencia.
+      const totalPedido = parseFloat(pedido.total) || 0;
+      const informado = parseFloat(pedido.montoInformado) || 0;
+      if (informado > totalPedido + 0.009) updatesPedido.montoInformado = totalPedido;
+    }
+    await pedido.update(updatesPedido, { transaction: t });
+
+    await t.commit();
+
     crearNotificacion(pedido.clienteId, {
       tipo: 'pedido',
       emoji: '💸',
       titulo: 'Devolución resuelta',
-      mensaje: `La devolución de $${montoReembolso.toLocaleString('es-AR')} del pedido #${pedido.numeroPedido} fue marcada como resuelta.`,
+      mensaje: `La devolución de $${montoReembolso.toLocaleString('es-AR')} de tu pedido fue marcada como resuelta.`,
       data: { pedidoId: pedido.id, screen: 'Tracking' },
     }).catch(console.error);
     res.json({ ok: true, reembolsoPendiente: 0 });
   } catch (err) {
+    if (!t.finished) await t.rollback();
     console.error(err);
     res.status(500).json({ error: 'Error al marcar el reembolso como resuelto' });
   }
@@ -1524,9 +1573,11 @@ const redistribuir = async (req, res) => {
       await distribuirPedido(pedido);
     }
 
-    await pedido.update({ pagoDistribuido: true });
     res.json({ ok: true, mensaje: `Distribución del pedido #${pedido.numeroPedido} completada` });
   } catch (err) {
+    if (err.code === 'PEDIDO_YA_DISTRIBUIDO') {
+      return res.status(409).json({ error: err.message });
+    }
     console.error(err);
     res.status(500).json({ error: err.message || 'Error al redistribuir' });
   }

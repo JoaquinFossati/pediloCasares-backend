@@ -4,6 +4,7 @@ const { mover } = require('../services/wallet.service');
 const { crearNotificacion } = require('../services/notificacion.service');
 const { crearPreferenciaRecarga, sincronizarRecarga } = require('../services/recarga.service');
 const { validarMonto } = require('../utils/recargas');
+const { round2 } = require('../utils/money');
 const sequelize = require('../config/database');
 
 // GET /wallet/mi-billetera
@@ -91,10 +92,11 @@ const resumenAdmin = async (req, res) => {
 const ajuste = async (req, res) => {
   const t = await sequelize.transaction();
   try {
-    const { usuarioId, monto, descripcion } = req.body;
-    if (!usuarioId || monto === undefined || !descripcion) {
+    const { usuarioId, descripcion } = req.body;
+    const monto = Number(req.body?.monto);
+    if (!usuarioId || !Number.isFinite(monto) || monto === 0 || !descripcion) {
       await t.rollback();
-      return res.status(400).json({ error: 'Faltan datos: usuarioId, monto, descripcion' });
+      return res.status(400).json({ error: 'Ingresá un usuario, un monto distinto de 0 y una descripción' });
     }
 
     const usuario = await User.findByPk(usuarioId);
@@ -103,10 +105,10 @@ const ajuste = async (req, res) => {
       return res.status(404).json({ error: 'Usuario no encontrado' });
     }
 
-    const saldoNuevo = await mover(usuarioId, parseFloat(monto), 'ajuste', descripcion, null, t);
+    const saldoNuevo = await mover(usuarioId, monto, 'ajuste', descripcion, null, t);
     await t.commit();
 
-    const montoNum = parseFloat(monto) || 0;
+    const montoNum = round2(monto) || 0;
     crearNotificacion(usuarioId, {
       tipo: 'wallet',
       emoji: '⚖️',
@@ -192,8 +194,8 @@ const estadoRecarga = async (req, res) => {
 const retirar = async (req, res) => {
   const t = await sequelize.transaction();
   try {
-    const monto = parseFloat(req.body.monto);
-    if (!monto || monto <= 0) {
+    const monto = round2(req.body?.monto);
+    if (!Number.isFinite(monto) || monto <= 0) {
       await t.rollback();
       return res.status(400).json({ error: 'El monto debe ser mayor a $0' });
     }
@@ -201,6 +203,7 @@ const retirar = async (req, res) => {
     const usuario = await User.findByPk(req.user.id, {
       attributes: ['id', 'nombre', 'rol', 'saldo', 'aliasRetiro'],
       transaction: t,
+      lock: t.LOCK.UPDATE,
     });
 
     if (parseFloat(usuario.saldo) < monto) {
@@ -238,7 +241,7 @@ const retirar = async (req, res) => {
         emoji: '📤',
         titulo: 'Nueva solicitud de retiro',
         mensaje: `${usuario.nombre || 'Usuario'} (${usuario.rol || ''}) pidió retirar $${monto.toLocaleString('es-AR')} a ${usuario.aliasRetiro.trim()}.`,
-        data: { solicitudRetiroId: solicitud.id, screen: 'Billetera' },
+        data: { solicitudRetiroId: solicitud.id, screen: 'RetiroPago' },
       }).catch(console.error);
     }
 
@@ -365,7 +368,7 @@ const retirarSocio = async (req, res) => {
     }
 
     const [admin, socio] = await Promise.all([
-      User.findByPk(req.user.id, { attributes: ['id', 'saldo'], transaction: t }),
+      User.findByPk(req.user.id, { attributes: ['id', 'saldo'], transaction: t, lock: t.LOCK.UPDATE }),
       AdminSocio.findByPk(socioId, { transaction: t }),
     ]);
 
@@ -406,21 +409,42 @@ const retirarSocio = async (req, res) => {
   }
 };
 
+// Include y serialización compartidos para las solicitudes de retiro del admin.
+const includeRetiroAdmin = [
+  {
+    model: User,
+    as: 'usuario',
+    attributes: ['id', 'nombre', 'email', 'telefono', 'rol', 'aliasRetiro', 'saldo'],
+  },
+  {
+    model: User,
+    as: 'resueltoPor',
+    attributes: ['id', 'nombre'],
+  },
+];
+
+const serializarRetiroAdmin = (retiro) => {
+  const json = retiro.toJSON();
+  return {
+    ...json,
+    monto: parseFloat(json.monto) || 0,
+    usuario: json.usuario
+      ? { ...json.usuario, saldo: parseFloat(json.usuario.saldo) || 0 }
+      : null,
+  };
+};
+
 // GET /wallet/admin/retiros  (solo admin)
 // Lista de solicitudes de retiro de comerciantes/deliverys (pendientes primero).
 const listarRetirosAdmin = async (req, res) => {
   try {
     const retiros = await SolicitudRetiro.findAll({
-      include: [{
-        model: User,
-        as: 'usuario',
-        attributes: ['id', 'nombre', 'email', 'rol', 'aliasRetiro'],
-      }],
+      include: includeRetiroAdmin,
       order: [['createdAt', 'DESC']],
       limit: 150,
     });
 
-    const mapped = retiros.map(r => ({ ...r.toJSON(), monto: parseFloat(r.monto) }));
+    const mapped = retiros.map(serializarRetiroAdmin);
     mapped.sort((a, b) => {
       const pa = a.estado === 'pendiente' ? 0 : 1;
       const pb = b.estado === 'pendiente' ? 0 : 1;
@@ -433,13 +457,35 @@ const listarRetirosAdmin = async (req, res) => {
   }
 };
 
+// GET /wallet/admin/retiros/:id  (solo admin)
+const obtenerRetiroAdmin = async (req, res) => {
+  try {
+    const retiro = await SolicitudRetiro.findByPk(req.params.id, {
+      include: includeRetiroAdmin,
+    });
+    if (!retiro) return res.status(404).json({ error: 'Solicitud de retiro no encontrada' });
+    res.json(serializarRetiroAdmin(retiro));
+  } catch (err) {
+    console.error('[wallet] obtenerRetiroAdmin error:', err.message || err);
+    res.status(500).json({ error: 'Error al obtener la solicitud de retiro' });
+  }
+};
+
 // PATCH /wallet/admin/retiros/:id/pagar  (solo admin)
 // El admin confirma que transfirió el dinero desde su banco al alias del usuario.
 const pagarRetiro = async (req, res) => {
+  const t = await sequelize.transaction();
   try {
-    const solicitud = await SolicitudRetiro.findByPk(req.params.id);
-    if (!solicitud) return res.status(404).json({ error: 'Solicitud de retiro no encontrada' });
+    const solicitud = await SolicitudRetiro.findByPk(req.params.id, {
+      transaction: t,
+      lock: t.LOCK.UPDATE,
+    });
+    if (!solicitud) {
+      await t.rollback();
+      return res.status(404).json({ error: 'Solicitud de retiro no encontrada' });
+    }
     if (solicitud.estado !== 'pendiente') {
+      await t.rollback();
       return res.status(400).json({ error: 'La solicitud ya fue procesada' });
     }
 
@@ -447,7 +493,9 @@ const pagarRetiro = async (req, res) => {
       estado: 'pagado',
       resueltoPorId: req.user.id,
       resueltoEn: new Date(),
-    });
+    }, { transaction: t });
+
+    await t.commit();
 
     crearNotificacion(solicitud.usuarioId, {
       tipo: 'wallet',
@@ -462,6 +510,7 @@ const pagarRetiro = async (req, res) => {
       solicitud: { ...solicitud.toJSON(), monto: parseFloat(solicitud.monto) },
     });
   } catch (err) {
+    if (!t.finished) await t.rollback();
     console.error('[wallet] pagarRetiro error:', err.message || err);
     res.status(500).json({ error: 'Error al marcar el retiro como pagado' });
   }
@@ -541,6 +590,7 @@ module.exports = {
   eliminarSocio,
   retirarSocio,
   listarRetirosAdmin,
+  obtenerRetiroAdmin,
   pagarRetiro,
   rechazarRetiro,
 };

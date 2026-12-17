@@ -1,5 +1,5 @@
 const sequelize = require('../config/database');
-const { User, MovimientoWallet } = require('../models');
+const { User, Pedido, Comercio, MovimientoWallet } = require('../models');
 const { calcularDistribucion, calcularComision, calcularEfectivoARendir, round2 } = require('../utils/money');
 const { resolverComisionPorcentaje } = require('./configuracion.service');
 
@@ -8,6 +8,10 @@ const { resolverComisionPorcentaje } = require('./configuracion.service');
  * Actualiza el saldo atómicamente y guarda el historial.
  */
 const mover = async (usuarioId, monto, concepto, descripcion, pedidoId = null, t) => {
+  if (!t) throw new Error('mover requiere una transacción');
+  const montoR = round2(monto);
+  if (!Number.isFinite(montoR)) throw new Error('Monto inválido');
+
   const usuario = await User.findByPk(usuarioId, {
     attributes: ['id', 'saldo'],
     lock: t.LOCK.UPDATE,
@@ -15,17 +19,17 @@ const mover = async (usuarioId, monto, concepto, descripcion, pedidoId = null, t
   });
   if (!usuario) throw new Error(`Usuario ${usuarioId} no encontrado`);
 
-  const saldoAnterior = parseFloat(usuario.saldo);
-  const saldoNuevo    = parseFloat((saldoAnterior + monto).toFixed(2));
+  const saldoAnterior = round2(usuario.saldo);
+  const saldoNuevo    = round2(saldoAnterior + montoR);
 
   await usuario.update({ saldo: saldoNuevo }, { transaction: t });
 
   await MovimientoWallet.create({
     usuarioId,
     pedidoId,
-    tipo:        monto >= 0 ? 'credito' : 'debito',
+    tipo:        montoR >= 0 ? 'credito' : 'debito',
     concepto,
-    monto:       Math.abs(monto),
+    monto:       Math.abs(montoR),
     descripcion,
     saldoAnterior,
     saldoNuevo,
@@ -50,47 +54,93 @@ const getAdmin = async (t) => {
 // Pedidos nuevos guardan la comisión cobrada al cliente en `pedido.comision`.
 // Pedidos viejos (columna NULL) mantienen el cálculo histórico, donde la
 // comisión se descontaba de la parte del comerciante.
-const comisionDelPedido = async (pedido, subtotal) => {
+const comisionDelPedido = async (pedido, subtotal, comercio) => {
   if (pedido.comision !== null && pedido.comision !== undefined) {
     return { comision: round2(pedido.comision), legado: false };
   }
-  const pct = await resolverComisionPorcentaje(pedido.comercio);
+  const pct = await resolverComisionPorcentaje(comercio);
   return { comision: calcularComision(subtotal, pct), legado: true };
 };
 
+// Bloquea el pedido y devuelve también su comercio. No usamos include con
+// lock porque Postgres no permite FOR UPDATE sobre el lado nullable del JOIN.
+const pedidoConComercio = async (pedidoId, t) => {
+  const pedido = await Pedido.findByPk(pedidoId, {
+    transaction: t,
+    lock: t.LOCK.UPDATE,
+  });
+  if (!pedido) throw new Error('Pedido no encontrado');
+  const comercio = await Comercio.findByPk(pedido.comercioId, {
+    attributes: ['id', 'usuarioId', 'comisionPorcentaje'],
+    transaction: t,
+  });
+  if (!comercio) throw new Error('Comercio del pedido no encontrado');
+  return { pedido, comercio };
+};
+
+const errorYaDistribuido = () => {
+  const err = new Error('Este pedido ya fue distribuido');
+  err.code = 'PEDIDO_YA_DISTRIBUIDO';
+  return err;
+};
+
 /**
- * PASO 1 — Acredita el total del pedido en la wallet del admin.
- * Se llama cuando el pago online es confirmado (MP webhook / confirmarManual).
+ * PASO 1 — Acredita el pago del pedido en la wallet del admin.
+ * Se llama cuando el pago online/transferencia es confirmado.
  * El dinero queda en "standby" en el admin hasta que el pedido sea entregado.
  *
- * Idempotente: si pagoAcreditadoAdmin ya es true no hace nada.
+ * Idempotente: bloquea el pedido y si pagoAcreditadoAdmin ya es true no hace nada.
+ *
+ * @param {object} pedido
+ * @param {number|null} montoRecibido monto realmente recibido (por defecto total o
+ *   el monto informado si es mayor, p.ej. pedido editado a la baja con devolución).
+ * @param {object|null} tExistente transacción del llamador (si existe, no se commitea acá).
  */
-const acreditarPagoAdmin = async (pedido) => {
-  // Idempotencia: no acreditar dos veces
-  if (pedido.pagoAcreditadoAdmin) return;
-
-  const t = await sequelize.transaction();
+const acreditarPagoAdmin = async (pedido, montoRecibido = null, tExistente = null) => {
+  const t = tExistente || await sequelize.transaction();
   try {
-    const admin = await getAdmin(t);
+    const locked = await Pedido.findByPk(pedido.id, {
+      transaction: t,
+      lock: t.LOCK.UPDATE,
+    });
+    if (!locked) throw new Error('Pedido no encontrado');
 
-    await mover(
-      admin.id,
-      +parseFloat(pedido.total),
-      'pago_recibido',
-      `Pago recibido pedido #${pedido.numeroPedido}`,
-      pedido.id,
-      t
+    if (locked.pagoAcreditadoAdmin) {
+      if (!tExistente) await t.commit();
+      return false;
+    }
+
+    const total = parseFloat(locked.total) || 0;
+    const informado = parseFloat(locked.montoInformado) || 0;
+    const monto = round2(
+      montoRecibido !== null && montoRecibido !== undefined
+        ? montoRecibido
+        : Math.max(total, informado)
     );
+    if (!Number.isFinite(monto) || monto < 0) throw new Error('Monto de pago inválido');
 
-    await pedido.update({
+    if (monto > 0) {
+      const admin = await getAdmin(t);
+      await mover(
+        admin.id,
+        monto,
+        'pago_recibido',
+        `Pago recibido pedido #${locked.numeroPedido}`,
+        locked.id,
+        t
+      );
+    }
+
+    await locked.update({
       pagoAcreditadoAdmin: true,
-      montoPagado: parseFloat(pedido.total) || 0,
-      montoInformado: parseFloat(pedido.total) || 0,
+      montoPagado: monto,
+      montoInformado: monto,
     }, { transaction: t });
 
-    await t.commit();
+    if (!tExistente) await t.commit();
+    return true;
   } catch (err) {
-    await t.rollback();
+    if (!tExistente && !t.finished) await t.rollback();
     console.error('[wallet] Error al acreditar pago al admin:', err.message);
     throw err;
   }
@@ -100,22 +150,25 @@ const acreditarPagoAdmin = async (pedido) => {
  * Acredita al admin un pago adicional (diferencia por edición de pedido).
  * El saldo queda en standby hasta que el pedido se entregue.
  */
-const acreditarPagoAdicionalAdmin = async (pedido, monto) => {
-  if (!monto || monto <= 0) return;
-  const t = await sequelize.transaction();
+const acreditarPagoAdicionalAdmin = async (pedido, monto, tExistente = null) => {
+  const montoR = round2(monto);
+  if (!Number.isFinite(montoR) || montoR <= 0) return 0;
+
+  const t = tExistente || await sequelize.transaction();
   try {
     const admin = await getAdmin(t);
     await mover(
       admin.id,
-      +round2(monto),
+      montoR,
       'pago_recibido',
       `Pago adicional pedido #${pedido.numeroPedido}`,
       pedido.id,
       t
     );
-    await t.commit();
+    if (!tExistente) await t.commit();
+    return montoR;
   } catch (err) {
-    await t.rollback();
+    if (!tExistente && !t.finished) await t.rollback();
     console.error('[wallet] Error al acreditar pago adicional al admin:', err.message);
     throw err;
   }
@@ -143,27 +196,33 @@ const acreditarPagoAdicionalAdmin = async (pedido, monto) => {
  *   1. admin −comercianteShare → comerciante
  *   2. admin −deliveryShare   → delivery
  *   (sin acreditar al admin de nuevo)
+ *
+ * Idempotente y atómico: bloquea el pedido y marca pagoDistribuido en la
+ * misma transacción que los movimientos.
  */
 const distribuirPedido = async (pedido) => {
   const t = await sequelize.transaction();
   try {
-    const subtotal         = parseFloat(pedido.subtotal);
-    const total            = parseFloat(pedido.total);
-    const costoEnvio       = parseFloat(pedido.costoEnvio) || 0;
-    const { comision, legado } = await comisionDelPedido(pedido, subtotal);
+    const { pedido: locked, comercio } = await pedidoConComercio(pedido.id, t);
+    if (locked.pagoDistribuido) throw errorYaDistribuido();
+
+    const subtotal         = parseFloat(locked.subtotal);
+    const total            = parseFloat(locked.total);
+    const costoEnvio       = parseFloat(locked.costoEnvio) || 0;
+    const { comision, legado } = await comisionDelPedido(locked, subtotal, comercio);
     const { comercianteShare, deliveryShare } = legado
       ? { comercianteShare: round2(subtotal - comision), deliveryShare: round2(costoEnvio) }
       : calcularDistribucion({ subtotal, costoEnvio, comision });
-    const num              = pedido.numeroPedido;
-    const pid              = pedido.id;
-    const deliveryId       = pedido.deliveryId;
-    const comercianteUserId = pedido.comercio.usuarioId;
+    const num              = locked.numeroPedido;
+    const pid              = locked.id;
+    const deliveryId       = locked.deliveryId;
+    const comercianteUserId = comercio.usuarioId;
 
     const admin = await getAdmin(t);
 
-    if (pedido.metodoPago === 'efectivo') {
+    if (locked.metodoPago === 'efectivo') {
       // El delivery cobró el total en efectivo y se queda el envío.
-      // Solo rinde al sistema el pedido + la comisión.
+      // Solo rinde al sistema el pedido + la comisión (o menos si hubo cupón).
       const efectivoARendir = calcularEfectivoARendir({ total, costoEnvio });
       await mover(deliveryId, -efectivoARendir, 'efectivo_cobrado', `Efectivo cobrado pedido #${num}`, pid, t);
       await mover(admin.id,  +efectivoARendir, 'pago_recibido',    `Efectivo pedido #${num}`,          pid, t);
@@ -177,15 +236,19 @@ const distribuirPedido = async (pedido) => {
 
     // Admin distribuye al delivery solo si el envío no se cobró en efectivo.
     // En efectivo ya lo tiene en mano: acreditarlo sería pagarlo dos veces.
-    if (pedido.metodoPago !== 'efectivo') {
+    if (locked.metodoPago !== 'efectivo') {
       await mover(admin.id,   -deliveryShare, 'comision', `Pago delivery pedido #${num}`,  pid, t);
       await mover(deliveryId, +deliveryShare, 'delivery', `Tarifa entrega pedido #${num}`, pid, t);
     }
 
+    await locked.update({ pagoDistribuido: true }, { transaction: t });
     await t.commit();
+    return true;
   } catch (err) {
-    await t.rollback();
-    console.error('[wallet] Error al distribuir pedido:', err.message);
+    if (!t.finished) await t.rollback();
+    if (err.code !== 'PEDIDO_YA_DISTRIBUIDO') {
+      console.error('[wallet] Error al distribuir pedido:', err.message);
+    }
     throw err;
   }
 };
@@ -199,12 +262,15 @@ const distribuirPedido = async (pedido) => {
 const distribuirRetiroOnline = async (pedido) => {
   const t = await sequelize.transaction();
   try {
-    const subtotal         = parseFloat(pedido.subtotal);
-    const { comision, legado } = await comisionDelPedido(pedido, subtotal);
+    const { pedido: locked, comercio } = await pedidoConComercio(pedido.id, t);
+    if (locked.pagoDistribuido) throw errorYaDistribuido();
+
+    const subtotal         = parseFloat(locked.subtotal);
+    const { comision, legado } = await comisionDelPedido(locked, subtotal, comercio);
     const comercianteShare = legado ? round2(subtotal - comision) : round2(subtotal);
-    const num              = pedido.numeroPedido;
-    const pid              = pedido.id;
-    const comercianteUserId = pedido.comercio.usuarioId;
+    const num              = locked.numeroPedido;
+    const pid              = locked.id;
+    const comercianteUserId = comercio.usuarioId;
 
     const admin = await getAdmin(t);
 
@@ -212,39 +278,86 @@ const distribuirRetiroOnline = async (pedido) => {
     await mover(admin.id,           -comercianteShare, 'comision', `Pago a comercio pedido #${num}`, pid, t);
     await mover(comercianteUserId, +comercianteShare, 'venta',    `Venta pedido #${num}`,            pid, t);
 
+    await locked.update({ pagoDistribuido: true }, { transaction: t });
     await t.commit();
+    return true;
   } catch (err) {
-    await t.rollback();
-    console.error('[wallet] Error en distribución retiro online:', err.message);
+    if (!t.finished) await t.rollback();
+    if (err.code !== 'PEDIDO_YA_DISTRIBUIDO') {
+      console.error('[wallet] Error en distribución retiro online:', err.message);
+    }
     throw err;
   }
 };
 
 /**
  * Retiro + efectivo:
- * El comerciante cobró en mano el total (que ya incluye la comisión).
- * Solo debe transferirle la comisión al admin; se queda con el subtotal.
+ * El comerciante cobró en mano el total (subtotal + comisión − cupón).
+ * Lo que corresponde al sistema es la comisión menos el cupón:
+ *   netoAdmin = comisión − descuento
+ * - Si netoAdmin > 0: el comerciante transfiere esa diferencia al admin.
+ * - Si netoAdmin < 0 (el cupón supera la comisión): el admin absorbe la
+ *   diferencia y se la acredita al comerciante para que igual cobre el subtotal.
  */
 const distribuirRetiroEfectivo = async (pedido) => {
   const t = await sequelize.transaction();
   try {
-    const subtotal      = parseFloat(pedido.subtotal);
-    const { comision }  = await comisionDelPedido(pedido, subtotal);
-    const num           = pedido.numeroPedido;
-    const pid           = pedido.id;
-    const comercianteUserId = pedido.comercio.usuarioId;
+    const { pedido: locked, comercio } = await pedidoConComercio(pedido.id, t);
+    if (locked.pagoDistribuido) throw errorYaDistribuido();
+
+    const subtotal      = parseFloat(locked.subtotal);
+    const descuento     = parseFloat(locked.descuento) || 0;
+    const { comision }  = await comisionDelPedido(locked, subtotal, comercio);
+    const netoAdmin     = round2(comision - descuento);
+    const num           = locked.numeroPedido;
+    const pid           = locked.id;
+    const comercianteUserId = comercio.usuarioId;
 
     const admin = await getAdmin(t);
 
-    await mover(comercianteUserId, -comision, 'comision',      `Comisión retiro efectivo pedido #${num}`, pid, t);
-    await mover(admin.id,         +comision, 'pago_recibido', `Comisión retiro efectivo pedido #${num}`, pid, t);
+    if (netoAdmin >= 0) {
+      if (netoAdmin > 0) {
+        await mover(comercianteUserId, -netoAdmin, 'comision',      `Comisión retiro efectivo pedido #${num}`, pid, t);
+        await mover(admin.id,         +netoAdmin, 'pago_recibido', `Comisión retiro efectivo pedido #${num}`, pid, t);
+      }
+    } else {
+      const absorbe = round2(-netoAdmin);
+      await mover(admin.id,         -absorbe, 'ajuste', `Cupón absorbido retiro efectivo pedido #${num}`,    pid, t);
+      await mover(comercianteUserId, +absorbe, 'ajuste', `Diferencia cupón retiro efectivo pedido #${num}`, pid, t);
+    }
 
+    await locked.update({ pagoDistribuido: true }, { transaction: t });
     await t.commit();
+    return true;
   } catch (err) {
-    await t.rollback();
-    console.error('[wallet] Error en distribución retiro efectivo:', err.message);
+    if (!t.finished) await t.rollback();
+    if (err.code !== 'PEDIDO_YA_DISTRIBUIDO') {
+      console.error('[wallet] Error en distribución retiro efectivo:', err.message);
+    }
     throw err;
   }
 };
 
-module.exports = { acreditarPagoAdmin, acreditarPagoAdicionalAdmin, distribuirPedido, distribuirRetiroOnline, distribuirRetiroEfectivo, mover };
+/**
+ * Debita de la billetera del admin una devolución ya transferida al cliente.
+ * Solo debe llamarse si el pago original había sido acreditado al admin
+ * (standby) y dentro de la misma transacción que marca la devolución como
+ * pagada/resuelta (para que sea idempotente).
+ */
+const debitarDevolucionAdmin = async ({ monto, descripcion, pedidoId = null }, t) => {
+  const montoR = round2(monto);
+  if (!Number.isFinite(montoR) || montoR <= 0) return null;
+  const admin = await getAdmin(t);
+  return mover(admin.id, -montoR, 'ajuste', descripcion, pedidoId, t);
+};
+
+module.exports = {
+  acreditarPagoAdmin,
+  acreditarPagoAdicionalAdmin,
+  distribuirPedido,
+  distribuirRetiroOnline,
+  distribuirRetiroEfectivo,
+  debitarDevolucionAdmin,
+  mover,
+  getAdmin,
+};

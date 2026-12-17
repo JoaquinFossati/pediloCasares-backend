@@ -7,6 +7,8 @@ const { acreditarRecarga } = require('../services/recarga.service');
 const { getMPClient } = require('../utils/mpClient');
 const { validarFirmaMP } = require('../utils/mercadoPago');
 const { parsearReferencia } = require('../utils/recargas');
+const { round2 } = require('../utils/money');
+const sequelize = require('../config/database');
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -38,7 +40,7 @@ const crearPreferencia = async (req, res) => {
       body: {
         items: [{
           id:          pedido.id,
-          title:       `Pedido #${pedido.numeroPedido} - Pintó`,
+          title:       'Pedido - Pintó',
           quantity:    1,
           unit_price:  parseFloat(pedido.total),
           currency_id: 'ARS',
@@ -251,55 +253,76 @@ const informarTransferencia = async (req, res) => {
 const confirmarManual = async (req, res) => {
   const { pedidoId } = req.params;
   const { rol, id: userId } = req.user;
+  const t = await sequelize.transaction();
 
   try {
-    let pedido;
-
-    if (rol === 'admin') {
-      pedido = await Pedido.findByPk(pedidoId);
-    } else {
+    let where = { id: pedidoId };
+    if (rol !== 'admin') {
       // Comerciante: sólo puede confirmar pedidos de su propio comercio
-      const { Comercio } = require('../models');
-      const comercio = await Comercio.findOne({ where: { usuarioId: userId } });
-      if (!comercio) return res.status(403).json({ error: 'No tenés un comercio' });
-      pedido = await Pedido.findOne({ where: { id: pedidoId, comercioId: comercio.id } });
+      const comercio = await Comercio.findOne({
+        where: { usuarioId: userId },
+        attributes: ['id'],
+        transaction: t,
+      });
+      if (!comercio) {
+        await t.rollback();
+        return res.status(403).json({ error: 'No tenés un comercio' });
+      }
+      where = { id: pedidoId, comercioId: comercio.id };
     }
 
-    if (!pedido)                            return res.status(404).json({ error: 'Pedido no encontrado' });
-    if (pedido.metodoPago === 'efectivo')   return res.status(400).json({ error: 'El pago en efectivo no necesita confirmación' });
-    if (pedido.pagoEstado === 'pagado')     return res.status(400).json({ error: 'El pago ya fue confirmado' });
+    const pedido = await Pedido.findOne({ where, transaction: t, lock: t.LOCK.UPDATE });
+    if (!pedido) {
+      await t.rollback();
+      return res.status(404).json({ error: 'Pedido no encontrado' });
+    }
+    if (pedido.metodoPago === 'efectivo') {
+      await t.rollback();
+      return res.status(400).json({ error: 'El pago en efectivo no necesita confirmación' });
+    }
+    if (pedido.pagoEstado === 'pagado') {
+      await t.rollback();
+      return res.status(400).json({ error: 'El pago ya fue confirmado' });
+    }
+    if (pedido.estado === 'cancelado') {
+      await t.rollback();
+      return res.status(400).json({ error: 'El pedido está cancelado' });
+    }
 
     const totalActual = parseFloat(pedido.total) || 0;
     const montoPagadoPrevio = parseFloat(pedido.montoPagado) || 0;
+    const montoInformadoPrevio = parseFloat(pedido.montoInformado) || 0;
+    let montoRecibido;
 
-    // Acreditar en standby al admin:
-    // - primer pago: el total completo
-    // - pago adicional por edición: solo la diferencia que todavía no estaba acreditada
-    try {
-      if (pedido.pagoAcreditadoAdmin) {
-        const diferencia = Math.round((totalActual - montoPagadoPrevio) * 100) / 100;
-        if (diferencia > 0) {
-          await acreditarPagoAdicionalAdmin(pedido, diferencia);
-        }
-      } else {
-        await acreditarPagoAdmin(pedido);
+    // Acreditar en standby al admin (misma transacción que confirma el pago):
+    // - primer pago: lo realmente recibido. Si el cliente ya había informado un
+    //   monto mayor (pedido editado a la baja), se acredita ese monto y la
+    //   devolución pendiente lo descuenta cuando el admin la paga.
+    // - pago adicional por edición: solo la diferencia que todavía no estaba acreditada.
+    if (pedido.pagoAcreditadoAdmin) {
+      const diferencia = round2(totalActual - montoPagadoPrevio);
+      if (diferencia > 0) {
+        await acreditarPagoAdicionalAdmin(pedido, diferencia, t);
       }
-    } catch (walletErr) {
-      console.error('[pago] Error al acreditar pago en wallet:', walletErr.message);
-      // No bloqueamos la respuesta: el pago ya fue confirmado; admin puede redistribuir manualmente
+      montoRecibido = round2(montoPagadoPrevio + Math.max(0, diferencia));
+    } else {
+      montoRecibido = round2(Math.max(totalActual, montoInformadoPrevio));
+      await acreditarPagoAdmin(pedido, montoRecibido, t);
     }
 
     await pedido.update({
       pagoEstado: 'pagado',
-      montoPagado: totalActual,
-      montoInformado: totalActual,
-    });
+      montoPagado: montoRecibido,
+      montoInformado: montoRecibido,
+    }, { transaction: t });
+
+    await t.commit();
 
     crearNotificacion(pedido.clienteId, {
       tipo: 'pedido',
       emoji: '✅',
       titulo: 'Pago confirmado',
-      mensaje: `Confirmaron tu pago del pedido #${pedido.numeroPedido}.`,
+      mensaje: 'Confirmaron tu pago.',
       data: { pedidoId: pedido.id, screen: 'Tracking' },
     }).catch(console.error);
 
@@ -310,6 +333,7 @@ const confirmarManual = async (req, res) => {
 
     res.json({ ok: true, pagoEstado: 'pagado' });
   } catch (err) {
+    if (!t.finished) await t.rollback();
     console.error('[pago] confirmarManual error:', err.message || err);
     res.status(500).json({ error: 'Error al confirmar el pago' });
   }
@@ -323,13 +347,16 @@ const rechazarManual = async (req, res) => {
   try {
     const pedido = await Pedido.findByPk(pedidoId);
     if (!pedido) return res.status(404).json({ error: 'Pedido no encontrado' });
+    if (pedido.pagoEstado === 'pagado') {
+      return res.status(400).json({ error: 'El pago ya fue confirmado; si corresponde, gestioná una devolución.' });
+    }
 
     await pedido.update({ pagoEstado: 'rechazado', montoInformado: 0 });
     crearNotificacion(pedido.clienteId, {
       tipo: 'pedido',
       emoji: '❌',
       titulo: 'Pago rechazado',
-      mensaje: `El pago del pedido #${pedido.numeroPedido} fue rechazado. Transferí nuevamente y compartí el comprobante.`,
+      mensaje: 'El pago de tu pedido fue rechazado. Transferí nuevamente y compartí el comprobante.',
       data: { pedidoId: pedido.id, screen: 'Tracking' },
     }).catch(console.error);
     res.json({ ok: true, pagoEstado: 'rechazado' });

@@ -23,6 +23,7 @@ router.post('/admin/retiro-socio', authenticate, authorize('admin'), walletContr
 
 // Solicitudes de retiro manual de comerciantes/deliverys
 router.get('/admin/retiros',                authenticate, authorize('admin'), walletController.listarRetirosAdmin);
+router.get('/admin/retiros/:id',             authenticate, authorize('admin'), walletController.obtenerRetiroAdmin);
 router.patch('/admin/retiros/:id/pagar',    authenticate, authorize('admin'), walletController.pagarRetiro);
 router.patch('/admin/retiros/:id/rechazar', authenticate, authorize('admin'), walletController.rechazarRetiro);
 

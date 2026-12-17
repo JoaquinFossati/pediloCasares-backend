@@ -43,7 +43,7 @@ async function activarEncargues(io) {
         tipo: 'pedido',
         emoji: '🗓️',
         titulo: 'Encargue activado',
-        mensaje: `Tu pedido #${pedido.numeroPedido} fue enviado al comercio.`,
+        mensaje: 'Tu pedido fue enviado al comercio.',
         data: { pedidoId: pedido.id, screen: 'Tracking' },
       }).catch(console.error);
 

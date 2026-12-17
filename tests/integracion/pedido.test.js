@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Test de integración del ciclo de pedido y reparto de dinero.
  *
  * Levanta el backend real (proceso hijo) contra una base PostgreSQL dedicada
@@ -41,6 +41,7 @@ const HORAS = {};
 jest.setTimeout(120000);
 
 const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
+const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 
 const crearBase = async () => {
   const admin = new Client({
@@ -514,6 +515,214 @@ describe('ciclo de pedido y reparto de dinero', () => {
     });
     const comercioPublico = await api('GET', `/comercios/${HORAS.comercio.id}`);
     expect(comercioPublico.redesSociales.instagram).toBe('@comerciotest');
+  });
+
+  test('retiro + efectivo con cupón: el comerciante cobra el subtotal y el admin absorbe el cupón', async () => {
+    const adminAntes = await saldo(models, HORAS.admin);
+    const comercianteAntes = await saldo(models, HORAS.comerciante);
+
+    const pedido = await crearPedido({
+      tipoEntrega: 'retiro',
+      metodoPago: 'efectivo',
+      billetera: null,
+      direccionEntrega: 'Retiro en el local',
+      cuponCodigo: 'GRATIS',
+      forzar: true,
+    });
+    expect(parseFloat(pedido.subtotal)).toBe(2000);
+    expect(parseFloat(pedido.descuento)).toBe(2000);
+    expect(parseFloat(pedido.comision)).toBe(40);
+    // 2000 + 0 envío + 40 comisión − 2000 cupón = 40
+    expect(parseFloat(pedido.total)).toBe(40);
+
+    await prepararYListo(pedido.id);
+    await api('PATCH', `/pedidos/${pedido.id}/estado`, {
+      token: tokens.comerciante,
+      body: { estado: 'entregado', codigoVerificacion: pedido.codigoEntrega },
+    });
+
+    // El comerciante cobró $40 en mano: por billetera recibe $1960 y completa el subtotal.
+    expect(await saldo(models, HORAS.comerciante)).toBe(r2(comercianteAntes + 1960));
+    // El admin absorbe la diferencia del cupón: 40 − 2000 = −1960.
+    expect(await saldo(models, HORAS.admin)).toBe(r2(adminAntes - 1960));
+
+    const final = await models.Pedido.findByPk(pedido.id);
+    expect(final.pagoDistribuido).toBe(true);
+  });
+
+  test('pedido editado a la baja estando informado: acredita lo recibido, debita la devolución y reparte el total final', async () => {
+    const adminAntes = await saldo(models, HORAS.admin);
+    const comercianteAntes = await saldo(models, HORAS.comerciante);
+    const deliveryAntes = await saldo(models, HORAS.delivery);
+
+    const pedido = await crearPedido({ tipoEntrega: 'delivery', forzar: true }); // total 2090
+    await api('PATCH', `/pagos/${pedido.id}/informar-transferencia`, { token: tokens.cliente });
+
+    // Reduce de 2 productos a 1: total 1000 + 50 + 20 = 1070; devolución 1020.
+    const editado = await api('PUT', `/pedidos/${pedido.id}/items`, {
+      token: tokens.cliente,
+      body: {
+        items: [{ productoId: HORAS.producto.id, cantidad: 1 }],
+        motivoDevolucion: 'Me arrepentí de un producto',
+      },
+    });
+    expect(parseFloat(editado.total)).toBe(1070);
+    expect(parseFloat(editado.reembolsoPendiente)).toBe(1020);
+
+    // El admin confirma el pago: debe acreditar los $2090 que el cliente había transferido.
+    await api('PATCH', `/pagos/${pedido.id}/confirmar`, { token: tokens.admin });
+    expect(await saldo(models, HORAS.admin)).toBe(r2(adminAntes + 2090));
+
+    const solicitud = await models.SolicitudDevolucion.findOne({ where: { pedidoId: pedido.id } });
+    expect(solicitud).toBeTruthy();
+    expect(parseFloat(solicitud.monto)).toBe(1020);
+    await api('PATCH', `/devoluciones/admin/${solicitud.id}/pagar`, { token: tokens.admin });
+    expect(await saldo(models, HORAS.admin)).toBe(r2(adminAntes + 2090 - 1020));
+
+    await prepararYListo(pedido.id);
+    await entregarDelivery(models, pedido.id);
+
+    // Reparto sobre el total final: comerciante 1000, delivery 50, admin 20 de comisión.
+    expect(await saldo(models, HORAS.comerciante)).toBe(r2(comercianteAntes + 1000));
+    expect(await saldo(models, HORAS.delivery)).toBe(r2(deliveryAntes + 50));
+    expect(await saldo(models, HORAS.admin)).toBe(r2(adminAntes + 20));
+  });
+
+  test('marcar reembolso resuelto debita la devolución de la billetera del admin una sola vez', async () => {
+    const adminAntes = await saldo(models, HORAS.admin);
+
+    const pedido = await crearPedido({ tipoEntrega: 'delivery', forzar: true });
+    await api('PATCH', `/pagos/${pedido.id}/confirmar`, { token: tokens.admin });
+    expect(await saldo(models, HORAS.admin)).toBe(r2(adminAntes + 2090));
+
+    await api('PATCH', `/pedidos/${pedido.id}/estado`, {
+      token: tokens.cliente,
+      body: { estado: 'cancelado', motivoCancelacion: 'Ya no lo necesito' },
+    });
+
+    const res = await api('POST', `/pedidos/${pedido.id}/reembolso-resuelto`, { token: tokens.admin });
+    expect(res.ok).toBe(true);
+    expect(await saldo(models, HORAS.admin)).toBe(r2(adminAntes));
+
+    const segunda = await api('POST', `/pedidos/${pedido.id}/reembolso-resuelto`, { token: tokens.admin })
+      .then(() => null).catch((e) => e);
+    expect(segunda?.status).toBe(400);
+    expect(await saldo(models, HORAS.admin)).toBe(r2(adminAntes));
+  });
+
+  test('retiros: solicitud, detalle admin, pago, rechazo con reintegro y aviso con pantalla de retiro', async () => {
+    const comerciante = await models.User.findByPk(HORAS.comerciante.id);
+    await comerciante.update({ saldo: 1000, aliasRetiro: 'comercio.retiro' });
+
+    const res1 = await api('POST', '/wallet/retiro', {
+      token: tokens.comerciante,
+      body: { monto: 400 },
+    });
+    expect(res1.saldoNuevo).toBe(600);
+    expect(res1.solicitud.estado).toBe('pendiente');
+    expect(parseFloat(res1.solicitud.monto)).toBe(400);
+
+    const lista = await api('GET', '/wallet/admin/retiros', { token: tokens.admin });
+    const item = lista.find((r) => r.id === res1.solicitud.id);
+    expect(item).toBeTruthy();
+    expect(item.monto).toBe(400);
+    expect(item.alias).toBe('comercio.retiro');
+    expect(item.usuario.rol).toBe('comerciante');
+    expect(item.usuario.email).toBe('comercio@test.local');
+    expect(item.usuario.saldo).toBe(600);
+    expect(item.usuario).toHaveProperty('telefono');
+
+    const detalle = await api('GET', `/wallet/admin/retiros/${res1.solicitud.id}`, { token: tokens.admin });
+    expect(detalle.id).toBe(res1.solicitud.id);
+    expect(detalle.usuario.nombre).toBe('Comerciante');
+
+    // La notificación al admin lleva directo a la pantalla de pago del retiro.
+    let notif = null;
+    for (let i = 0; i < 20 && !notif; i++) {
+      notif = await models.Notificacion.findOne({
+        where: { usuarioId: HORAS.admin.id, titulo: 'Nueva solicitud de retiro' },
+      });
+      if (!notif) await dormir(100);
+    }
+    expect(notif).toBeTruthy();
+    expect(notif.data?.screen).toBe('RetiroPago');
+    expect(notif.data?.solicitudRetiroId).toBe(res1.solicitud.id);
+
+    const pagado = await api('PATCH', `/wallet/admin/retiros/${res1.solicitud.id}/pagar`, { token: tokens.admin });
+    expect(pagado.ok).toBe(true);
+    expect(pagado.solicitud.estado).toBe('pagado');
+
+    const repetido = await api('PATCH', `/wallet/admin/retiros/${res1.solicitud.id}/pagar`, { token: tokens.admin })
+      .then(() => null).catch((e) => e);
+    expect(repetido?.status).toBe(400);
+    expect(await saldo(models, HORAS.comerciante)).toBe(600);
+
+    const res2 = await api('POST', '/wallet/retiro', {
+      token: tokens.comerciante,
+      body: { monto: 200 },
+    });
+    expect(res2.saldoNuevo).toBe(400);
+    const rechazado = await api('PATCH', `/wallet/admin/retiros/${res2.solicitud.id}/rechazar`, {
+      token: tokens.admin,
+      body: { motivo: 'Alias incorrecto' },
+    });
+    expect(rechazado.ok).toBe(true);
+    expect(rechazado.solicitud.estado).toBe('rechazado');
+    expect(await saldo(models, HORAS.comerciante)).toBe(600);
+  });
+
+  test('devolución pagada antes de confirmar un pago informado: luego acredita solo el total vigente', async () => {
+    const adminAntes = await saldo(models, HORAS.admin);
+    const comercianteAntes = await saldo(models, HORAS.comerciante);
+    const deliveryAntes = await saldo(models, HORAS.delivery);
+
+    const pedido = await crearPedido({ tipoEntrega: 'delivery', forzar: true });
+    await api('PATCH', `/pagos/${pedido.id}/informar-transferencia`, { token: tokens.cliente });
+    await api('PUT', `/pedidos/${pedido.id}/items`, {
+      token: tokens.cliente,
+      body: {
+        items: [{ productoId: HORAS.producto.id, cantidad: 1 }],
+        motivoDevolucion: 'Cambio de pedido',
+      },
+    });
+    const solicitud = await models.SolicitudDevolucion.findOne({ where: { pedidoId: pedido.id } });
+    expect(parseFloat(solicitud.monto)).toBe(1020);
+
+    // El admin paga la devolución antes de confirmar la transferencia.
+    await api('PATCH', `/devoluciones/admin/${solicitud.id}/pagar`, { token: tokens.admin });
+    expect(await saldo(models, HORAS.admin)).toBe(r2(adminAntes));
+
+    // Al confirmar, solo debe acreditar el total vigente (1070), no los 2090 informados.
+    await api('PATCH', `/pagos/${pedido.id}/confirmar`, { token: tokens.admin });
+    expect(await saldo(models, HORAS.admin)).toBe(r2(adminAntes + 1070));
+
+    await prepararYListo(pedido.id);
+    await entregarDelivery(models, pedido.id);
+    expect(await saldo(models, HORAS.comerciante)).toBe(r2(comercianteAntes + 1000));
+    expect(await saldo(models, HORAS.delivery)).toBe(r2(deliveryAntes + 50));
+    expect(await saldo(models, HORAS.admin)).toBe(r2(adminAntes + 20));
+  });
+
+  test('las notificaciones al cliente no muestran el número ni el ID del pedido', async () => {
+    const [notifs, pedidos] = await Promise.all([
+      models.Notificacion.findAll({ where: { usuarioId: HORAS.cliente.id } }),
+      models.Pedido.findAll({ attributes: ['numeroPedido'] }),
+    ]);
+    const numeros = pedidos.map((p) => String(p.numeroPedido)).filter(Boolean);
+    expect(notifs.length).toBeGreaterThan(0);
+
+    const sospechosas = [];
+    for (const n of notifs) {
+      const txt = `${n.titulo || ''} ${n.mensaje || ''}`;
+      if (
+        /\bCS-\d{4}-\d{4,}\b/.test(txt)
+        || numeros.some((num) => txt.includes(num))
+        || /pedido\s*#/i.test(txt)
+      ) {
+        sospechosas.push({ titulo: n.titulo, mensaje: n.mensaje });
+      }
+    }
+    expect(sospechosas).toEqual([]);
   });
 
 });

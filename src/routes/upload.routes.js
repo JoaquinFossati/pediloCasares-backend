@@ -118,14 +118,13 @@ router.post('/comprobante', authenticate, authorize('cliente'), upload.single('c
       tipo: 'pedido',
       emoji: '🧾',
       titulo: 'Comprobante enviado',
-      mensaje: `Tu comprobante del pedido #${pedido.numeroPedido} fue compartido con el comerciante.`,
+      mensaje: 'Tu comprobante fue compartido con el comerciante.',
       data: { pedidoId: pedido.id, screen: 'PedidoConfirmado' },
     }).catch(console.error);
 
     if (io) {
       io.to(`user:${pedido.clienteId}`).emit('comprobante:subido', {
         pedidoId: pedido.id,
-        numeroPedido: pedido.numeroPedido,
         comprobanteUrl: url,
         comprobanteMonto: montoComprobante,
         pagoEstado: pedidoActualizado?.pagoEstado || pedido.pagoEstado,

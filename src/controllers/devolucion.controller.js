@@ -2,6 +2,7 @@ const { Op } = require('sequelize');
 const sequelize = require('../config/database');
 const { SolicitudDevolucion, Pedido, Comercio, User } = require('../models');
 const { crearNotificacion } = require('../services/notificacion.service');
+const { debitarDevolucionAdmin } = require('../services/wallet.service');
 const { getIO } = require('../config/socketInstance');
 const { ESTADOS_ACTIVOS, comprobantesDePedido, obtenerAliasCliente } = require('../services/devolucion.service');
 
@@ -154,7 +155,6 @@ const aceptarAdmin = async (req, res) => {
     });
 
     const monto = parseFloat(solicitud.monto) || 0;
-    const numeroPedido = solicitud.pedido?.numeroPedido || '';
     const alias = solicitud.aliasCliente || solicitud.cliente?.aliasRetiro || '';
     const aliasTxt = alias ? ` Te vamos a transferir a ${alias}.` : '';
 
@@ -162,7 +162,7 @@ const aceptarAdmin = async (req, res) => {
       estado: 'aceptada',
       emoji: '✅',
       titulo: 'Devolución aceptada',
-      mensaje: `Aceptamos tu devolución de $${monto.toLocaleString('es-AR')} del pedido #${numeroPedido}.${aliasTxt}`,
+      mensaje: `Aceptamos tu devolución de $${monto.toLocaleString('es-AR')}.${aliasTxt}`,
     });
 
     const actualizada = await obtenerConIncludes(solicitud.id);
@@ -213,16 +213,36 @@ const pagarAdmin = async (req, res) => {
     );
 
     // El pedido ya no tiene devolución pendiente
+    const pedido = await Pedido.findByPk(solicitud.pedidoId, {
+      transaction: t,
+      lock: t.LOCK.UPDATE,
+    });
+    const updatesPedido = { reembolsoPendiente: 0 };
+
+    const monto = parseFloat(solicitud.monto) || 0;
+    if (pedido?.pagoAcreditadoAdmin) {
+      // El pago original estaba acreditado en la billetera del admin: se
+      // descuenta la devolución transferida al cliente.
+      await debitarDevolucionAdmin({
+        monto,
+        descripcion: `Devolución a cliente pedido #${pedido.numeroPedido}`,
+        pedidoId: pedido.id,
+      }, t);
+    } else if (pedido) {
+      // Pago todavía no acreditado (p.ej. "informado"): si se devolvió parte de
+      // lo transferido, al confirmar el pago solo debe acreditarse el total vigente.
+      const totalPedido = parseFloat(pedido.total) || 0;
+      const informado = parseFloat(pedido.montoInformado) || 0;
+      if (informado > totalPedido + 0.009) updatesPedido.montoInformado = totalPedido;
+    }
     await Pedido.update(
-      { reembolsoPendiente: 0 },
+      updatesPedido,
       { where: { id: solicitud.pedidoId }, transaction: t }
     );
 
     await t.commit();
 
     const conIncludes = await obtenerConIncludes(solicitud.id);
-    const monto = parseFloat(solicitud.monto) || 0;
-    const numeroPedido = conIncludes?.pedido?.numeroPedido || '';
     const alias = conIncludes?.aliasCliente || conIncludes?.cliente?.aliasRetiro || '';
     const destinoTxt = alias ? ` a ${alias}` : ' a tu cuenta';
 
@@ -230,7 +250,7 @@ const pagarAdmin = async (req, res) => {
       estado: 'pagada',
       emoji: '💸',
       titulo: 'Devolución realizada',
-      mensaje: `Transferimos $${monto.toLocaleString('es-AR')}${destinoTxt} por la devolución del pedido #${numeroPedido}.`,
+      mensaje: `Transferimos $${monto.toLocaleString('es-AR')}${destinoTxt} por la devolución de tu pedido.`,
     });
 
     res.json({ ok: true, devolucion: serializarDevolucion(conIncludes) });
@@ -277,14 +297,13 @@ const rechazarAdmin = async (req, res) => {
 
     const conIncludes = await obtenerConIncludes(solicitud.id);
     const monto = parseFloat(solicitud.monto) || 0;
-    const numeroPedido = conIncludes?.pedido?.numeroPedido || '';
     const motivoTxt = motivoRechazo ? ` Motivo: ${motivoRechazo}` : '';
 
     await avisarCliente(solicitud, {
       estado: 'rechazada',
       emoji: '❌',
       titulo: 'Devolución rechazada',
-      mensaje: `Rechazamos la devolución de $${monto.toLocaleString('es-AR')} del pedido #${numeroPedido}.${motivoTxt}`,
+      mensaje: `Rechazamos la devolución de $${monto.toLocaleString('es-AR')}.${motivoTxt}`,
     });
 
     res.json({ ok: true, devolucion: serializarDevolucion(conIncludes) });
@@ -411,7 +430,7 @@ const solicitarCliente = async (req, res) => {
       tipo: 'pedido',
       emoji: '📨',
       titulo: 'Solicitud de devolución enviada',
-      mensaje: `Recibimos tu solicitud de devolución de $${montoTxt} del pedido #${numeroPedido}. El admin la va a revisar.`,
+      mensaje: `Recibimos tu solicitud de devolución de $${montoTxt}. El admin la va a revisar.`,
       data: {
         pedidoId: pedido.id,
         solicitudDevolucionId: solicitud.id,

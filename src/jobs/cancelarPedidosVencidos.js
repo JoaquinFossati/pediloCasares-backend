@@ -27,7 +27,7 @@ async function cancelarVencidos(io) {
         tipo: 'pedido',
         emoji: '❌',
         titulo: 'Pedido cancelado',
-        mensaje: `Tu pedido #${pedido.numeroPedido} fue cancelado porque el comercio no respondió a tiempo.`,
+        mensaje: 'Tu pedido fue cancelado porque el comercio no respondió a tiempo.',
         data: { pedidoId: pedido.id, screen: 'Tracking' },
       }).catch(console.error);
       if (pedido.comercio?.usuarioId) {
