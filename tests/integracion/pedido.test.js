@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Test de integración del ciclo de pedido y reparto de dinero.
  *
  * Levanta el backend real (proceso hijo) contra una base PostgreSQL dedicada
@@ -362,4 +362,58 @@ describe('ciclo de pedido y reparto de dinero', () => {
     const final = await models.Pedido.findByPk(pedido.id);
     expect(final.deliveryId).toBeNull();
   });
+  test('devoluciones: pedido editado genera solicitud con comprobante, alias y avisos al cliente', async () => {
+    const pedido = await crearPedido({ tipoEntrega: 'delivery', forzar: true });
+
+    await api('PATCH', `/pagos/${pedido.id}/confirmar`, { token: tokens.admin });
+
+    // Simulamos que el cliente ya compartió comprobante y configuró alias.
+    await models.Pedido.update(
+      { comprobanteUrl: 'https://example.test/comprobante.jpg', comprobantes: ['https://example.test/comprobante.jpg'] },
+      { where: { id: pedido.id } }
+    );
+    await models.User.update({ aliasRetiro: 'cliente.test.alias' }, { where: { id: HORAS.cliente.id } });
+
+    // El cliente reduce el pedido: 2 -> 1 producto. Devolución = 2090 - 1070 = 1020.
+    const editado = await api('PUT', `/pedidos/${pedido.id}/items`, {
+      token: tokens.cliente,
+      body: { items: [{ productoId: HORAS.producto.id, cantidad: 1 }] },
+    });
+    expect(parseFloat(editado.reembolsoPendiente)).toBe(1020);
+
+    const solicitud = await models.SolicitudDevolucion.findOne({ where: { pedidoId: pedido.id } });
+    expect(solicitud).toBeTruthy();
+    expect(solicitud.estado).toBe('pendiente');
+    expect(parseFloat(solicitud.monto)).toBe(1020);
+    expect(solicitud.aliasCliente).toBe('cliente.test.alias');
+    expect(Array.isArray(solicitud.comprobantes)).toBe(true);
+    expect(solicitud.comprobantes).toContain('https://example.test/comprobante.jpg');
+
+    const lista = await api('GET', '/devoluciones/admin', { token: tokens.admin });
+    const item = lista.find(d => d.pedidoId === pedido.id);
+    expect(item).toBeTruthy();
+    expect(item.estado).toBe('pendiente');
+    expect(item.comprobantes).toContain('https://example.test/comprobante.jpg');
+    expect(item.aliasCliente).toBe('cliente.test.alias');
+
+    await api('PATCH', `/devoluciones/admin/${solicitud.id}/aceptar`, { token: tokens.admin });
+    const trasAceptar = await models.SolicitudDevolucion.findByPk(solicitud.id);
+    expect(trasAceptar.estado).toBe('aceptada');
+    const notiAceptada = await models.Notificacion.findOne({
+      where: { usuarioId: HORAS.cliente.id, titulo: 'Devolución aceptada' },
+    });
+    expect(notiAceptada).toBeTruthy();
+
+    await api('PATCH', `/devoluciones/admin/${solicitud.id}/pagar`, { token: tokens.admin });
+    const trasPagar = await models.SolicitudDevolucion.findByPk(solicitud.id);
+    const pedidoFinal = await models.Pedido.findByPk(pedido.id);
+    expect(trasPagar.estado).toBe('pagada');
+    expect(parseFloat(pedidoFinal.reembolsoPendiente)).toBe(0);
+    const notiPagada = await models.Notificacion.findOne({
+      where: { usuarioId: HORAS.cliente.id, titulo: 'Devolución realizada' },
+    });
+    expect(notiPagada).toBeTruthy();
+  });
+
 });
+

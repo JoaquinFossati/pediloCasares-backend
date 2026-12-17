@@ -1,9 +1,10 @@
 const { Op } = require('sequelize');
 const sequelize = require('../config/database');
-const { Pedido, DetallePedido, Producto, Comercio, User, VarianteProducto, Cupon } = require('../models');
+const { Pedido, DetallePedido, Producto, Comercio, User, VarianteProducto, Cupon, SolicitudDevolucion } = require('../models');
 const { sendPush } = require('../utils/notifications');
 const { acreditarPagoAdmin, distribuirPedido, distribuirRetiroOnline, distribuirRetiroEfectivo } = require('../services/wallet.service');
 const { crearNotificacion } = require('../services/notificacion.service');
+const { sincronizarSolicitudDevolucion, marcarSolicitudPagadaPorPedido } = require('../services/devolucion.service');
 const { calcularComision, calcularTotalPedido, calcularEfectivoARendir } = require('../utils/money');
 const { resolverComisionPorcentaje, resolverCostoEnvio } = require('../services/configuracion.service');
 
@@ -252,7 +253,27 @@ const obtener = async (req, res) => {
       return res.status(403).json({ error: 'Sin permiso' });
     }
 
-    res.json(pedido);
+    // Última devolución del pedido (para mostrar estado en seguimiento/pago)
+    let devolucion = null;
+    try {
+      const ultima = await SolicitudDevolucion.findOne({
+        where: { pedidoId: pedido.id },
+        order: [['createdAt', 'DESC']],
+      });
+      if (ultima) {
+        devolucion = {
+          id: ultima.id,
+          estado: ultima.estado,
+          monto: parseFloat(ultima.monto) || 0,
+          aliasCliente: ultima.aliasCliente || null,
+          aceptadaEn: ultima.aceptadaEn,
+          pagadaEn: ultima.pagadaEn,
+          createdAt: ultima.createdAt,
+        };
+      }
+    } catch {}
+
+    res.json({ ...pedido.toJSON(), devolucion });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Error al obtener pedido' });
@@ -430,9 +451,25 @@ const cambiarEstado = async (req, res) => {
       ['pagado', 'informado'].includes(pedido.pagoEstado)
         ? parseFloat(pedido.total) || 0
         : 0;
+    let solicitudCancelacion = null;
     if (reembolsoCancelacion > 0) updates.reembolsoPendiente = reembolsoCancelacion;
 
     await pedido.update(updates, { transaction: t });
+
+    // Crear/actualizar la solicitud de devolución en la bandeja del admin
+    if (reembolsoCancelacion > 0) {
+      const syncCancelacion = await sincronizarSolicitudDevolucion({
+        pedido,
+        monto: reembolsoCancelacion,
+        motivo: motivoCancelacion
+          ? `Cancelación del pedido: ${motivoCancelacion}`
+          : 'Cancelación del pedido',
+        origen: 'cancelacion',
+        transaction: t,
+      });
+      solicitudCancelacion = syncCancelacion.solicitud;
+    }
+
     await t.commit();
 
     // Distribución de fondos en retiros (sin delivery)
@@ -560,7 +597,10 @@ const cambiarEstado = async (req, res) => {
             emoji,
             titulo: tituloComercio,
             mensaje: mensajeComercio,
-            data: { pedidoId: pedido.id },
+            data: {
+              pedidoId: pedido.id,
+              ...(solicitudCancelacion ? { solicitudDevolucionId: solicitudCancelacion.id, screen: 'Devoluciones' } : {}),
+            },
           }).catch(console.error);
         }
       } catch (notifErr) {
@@ -1191,6 +1231,7 @@ const editarItems = async (req, res) => {
     // Eliminar detalles anteriores y crear los nuevos
     await DetallePedido.destroy({ where: { pedidoId: pedido.id }, transaction: t });
     await DetallePedido.bulkCreate(detallesData, { transaction: t });
+    let solicitudDevolucion = null;
     await pedido.update({
       subtotal,
       comision,
@@ -1199,6 +1240,20 @@ const editarItems = async (req, res) => {
       montoInformado: nuevoMontoInformado,
       reembolsoPendiente: nuevoReembolso,
     }, { transaction: t });
+
+    // Mantener actualizada la solicitud de devolución (monto y comprobantes)
+    if (Math.abs(nuevoReembolso - reembolsoPrevio) > 0.009 || nuevoReembolso > 0) {
+      const syncDevolucion = await sincronizarSolicitudDevolucion({
+        pedido,
+        monto: nuevoReembolso,
+        motivo: nuevoReembolso > 0
+          ? `Ajuste del pedido #${pedido.numeroPedido}: el cliente modificó los productos y corresponde devolver $${nuevoReembolso.toLocaleString('es-AR')}.`
+          : 'Ajuste del pedido sin saldo a favor',
+        origen: 'edicion',
+        transaction: t,
+      });
+      solicitudDevolucion = syncDevolucion.solicitud;
+    }
 
     await t.commit();
 
@@ -1259,7 +1314,10 @@ const editarItems = async (req, res) => {
           emoji: '⚠️',
           titulo: 'Devolución pendiente',
           mensaje,
-          data: { pedidoId: pedido.id },
+          data: {
+            pedidoId: pedido.id,
+            ...(solicitudDevolucion ? { solicitudDevolucionId: solicitudDevolucion.id, screen: 'Devoluciones' } : {}),
+          },
         }).catch(console.error);
       }
 
@@ -1343,6 +1401,7 @@ const marcarReembolsoResuelto = async (req, res) => {
     }
     const montoReembolso = parseFloat(pedido.reembolsoPendiente);
     await pedido.update({ reembolsoPendiente: 0 });
+    await marcarSolicitudPagadaPorPedido({ pedidoId: pedido.id, adminId: req.user.id });
     crearNotificacion(pedido.clienteId, {
       tipo: 'pedido',
       emoji: '💸',

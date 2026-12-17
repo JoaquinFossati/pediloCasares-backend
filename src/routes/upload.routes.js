@@ -7,6 +7,7 @@ const { authenticate, authorize } = require('../middleware/auth.middleware');
 const { Pedido, Comercio } = require('../models');
 const { crearNotificacion } = require('../services/notificacion.service');
 const { getIO } = require('../config/socketInstance');
+const { comprobantesDePedido } = require('../services/devolucion.service');
 
 cloudinary.config({
   cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
@@ -75,8 +76,12 @@ router.post('/comprobante', authenticate, authorize('cliente'), upload.single('c
     const montoPagado = parseFloat(pedido.montoPagado) || 0;
     const montoComprobante = Math.max(0, Math.round((total - montoPagado) * 100) / 100);
 
+    const comprobantesPrevios = comprobantesDePedido(pedido);
+    const comprobantes = [...comprobantesPrevios.filter((u) => u !== url), url];
+
     const updates = {
       comprobanteUrl: url,
+      comprobantes,
       comprobanteMonto: montoComprobante,
       comprobanteAt: new Date(),
     };
@@ -85,9 +90,11 @@ router.post('/comprobante', authenticate, authorize('cliente'), upload.single('c
       updates.montoInformado = total;
     }
     await pedido.update(updates);
+    const pedidoActualizado = await Pedido.findByPk(pedido.id);
 
     // Avisar al comerciante que llegó un comprobante
     const comercio = await Comercio.findByPk(pedido.comercioId, { attributes: ['id', 'usuarioId', 'nombre'] });
+    const io = getIO();
     if (comercio?.usuarioId) {
       crearNotificacion(comercio.usuarioId, {
         tipo: 'pedido',
@@ -97,7 +104,6 @@ router.post('/comprobante', authenticate, authorize('cliente'), upload.single('c
         data: { pedidoId: pedido.id },
       }).catch(console.error);
 
-      const io = getIO();
       if (io) {
         io.to(`user:${comercio.usuarioId}`).emit('comprobante:subido', {
           pedidoId: pedido.id,
@@ -107,11 +113,32 @@ router.post('/comprobante', authenticate, authorize('cliente'), upload.single('c
       }
     }
 
+    // Avisar al cliente que su comprobante fue compartido correctamente
+    crearNotificacion(pedido.clienteId, {
+      tipo: 'pedido',
+      emoji: '🧾',
+      titulo: 'Comprobante enviado',
+      mensaje: `Tu comprobante del pedido #${pedido.numeroPedido} fue compartido con el comerciante.`,
+      data: { pedidoId: pedido.id, screen: 'PedidoConfirmado' },
+    }).catch(console.error);
+
+    if (io) {
+      io.to(`user:${pedido.clienteId}`).emit('comprobante:subido', {
+        pedidoId: pedido.id,
+        numeroPedido: pedido.numeroPedido,
+        comprobanteUrl: url,
+        comprobanteMonto: montoComprobante,
+        pagoEstado: pedidoActualizado?.pagoEstado || pedido.pagoEstado,
+      });
+      io.to(`user:${pedido.clienteId}`).emit('pedido:actualizado', { pedidoId: pedido.id });
+    }
+
     res.json({
       ok: true,
       comprobanteUrl: url,
+      comprobantes,
       comprobanteMonto: montoComprobante,
-      pagoEstado: pedido.pagoEstado,
+      pagoEstado: pedidoActualizado?.pagoEstado || pedido.pagoEstado,
     });
   } catch (err) {
     console.error('[UPLOAD COMPROBANTE ERROR]', err.message || err);

@@ -11,7 +11,8 @@ router.post('/retiro',       authenticate, authorize('admin', 'comerciante', 'de
 router.post('/recargas',     authenticate, authorize('comerciante', 'delivery'), walletController.crearRecarga);
 router.get('/recargas/:id',  authenticate, authorize('comerciante', 'delivery'), walletController.estadoRecarga);
 
-router.patch('/alias',       authenticate, authorize('admin', 'comerciante', 'delivery'), walletController.configurarAlias);
+// El cliente también puede configurar su alias/CBU para recibir devoluciones.
+router.patch('/alias',       authenticate, authorize('admin', 'comerciante', 'delivery', 'cliente'), walletController.configurarAlias);
 
 router.get('/admin/resumen',       authenticate, authorize('admin'), walletController.resumenAdmin);
 router.post('/admin/ajuste',       authenticate, authorize('admin'), walletController.ajuste);

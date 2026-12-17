@@ -156,6 +156,13 @@ const Pedido = sequelize.define('Pedido', {
     type: DataTypes.TEXT,
     allowNull: true,
   },
+  // Todos los comprobantes de pago compartidos por el cliente (el último
+  // también queda en comprobanteUrl para compatibilidad).
+  comprobantes: {
+    type: DataTypes.JSONB,
+    allowNull: false,
+    defaultValue: [],
+  },
   comprobanteMonto: {
     type: DataTypes.DECIMAL(15, 2),
     allowNull: true,
