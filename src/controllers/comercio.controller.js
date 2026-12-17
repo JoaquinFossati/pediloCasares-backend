@@ -315,7 +315,7 @@ const reportarResena = async (req, res) => {
       emoji: '🚩',
       titulo: 'Reseña reportada',
       mensaje: notifMsg,
-      data: { tipo: 'reporte_resena', reporteId: reporte.id, pedidoId, comercioId: pedido.comercioId },
+      data: { tipo: 'reporte_resena', reporteId: reporte.id, pedidoId, comercioId: pedido.comercioId, screen: 'ReportesResenas' },
     })));
 
     res.status(201).json({ ok: true, reporte });
@@ -420,7 +420,7 @@ const resolverReporteResena = async (req, res) => {
         emoji: '✅',
         titulo: 'Reporte de reseña resuelto',
         mensaje: msg,
-        data: { tipo: 'reporte_resena_resuelto', reporteId: reporte.id, accion, eliminarCalificacion },
+        data: { tipo: 'reporte_resena_resuelto', reporteId: reporte.id, pedidoId: reporte.pedidoId, accion, eliminarCalificacion, screen: 'Dashboard' },
       });
     }
 

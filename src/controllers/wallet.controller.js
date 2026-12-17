@@ -238,7 +238,7 @@ const retirar = async (req, res) => {
         emoji: '📤',
         titulo: 'Nueva solicitud de retiro',
         mensaje: `${usuario.nombre || 'Usuario'} (${usuario.rol || ''}) pidió retirar $${monto.toLocaleString('es-AR')} a ${usuario.aliasRetiro.trim()}.`,
-        data: { solicitudRetiroId: solicitud.id },
+        data: { solicitudRetiroId: solicitud.id, screen: 'Billetera' },
       }).catch(console.error);
     }
 
@@ -454,7 +454,7 @@ const pagarRetiro = async (req, res) => {
       emoji: '✅',
       titulo: 'Retiro pagado',
       mensaje: `Transferimos $${parseFloat(solicitud.monto).toLocaleString('es-AR')} a ${solicitud.alias}`,
-      data: { solicitudRetiroId: solicitud.id },
+      data: { solicitudRetiroId: solicitud.id, screen: 'Billetera' },
     }).catch(console.error);
 
     res.json({
@@ -513,7 +513,7 @@ const rechazarRetiro = async (req, res) => {
       mensaje: motivo
         ? `Te devolvimos $${monto.toLocaleString('es-AR')} a tu billetera. Motivo: ${motivo}`
         : `Te devolvimos $${monto.toLocaleString('es-AR')} a tu billetera.`,
-      data: { solicitudRetiroId: solicitud.id },
+      data: { solicitudRetiroId: solicitud.id, screen: 'Billetera' },
     }).catch(console.error);
 
     res.json({

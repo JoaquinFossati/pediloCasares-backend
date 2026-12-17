@@ -222,7 +222,7 @@ const crear = async (req, res) => {
       emoji:   esProgramado ? '🗓️' : '🛒',
       titulo:  esProgramado ? 'Nuevo encargue' : 'Nuevo pedido',
       mensaje: mensajePedido,
-      data:    { pedidoId: pedidoCompleto.id },
+      data:    { pedidoId: pedidoCompleto.id, screen: esProgramado ? 'Historial' : 'PedidosActivos' },
     }).catch(console.error);
 
     res.status(201).json(pedidoCompleto);
@@ -265,6 +265,8 @@ const obtener = async (req, res) => {
           id: ultima.id,
           estado: ultima.estado,
           monto: parseFloat(ultima.monto) || 0,
+          motivo: ultima.motivo || null,
+          origen: ultima.origen || null,
           aliasCliente: ultima.aliasCliente || null,
           aceptadaEn: ultima.aceptadaEn,
           pagadaEn: ultima.pagadaEn,
@@ -296,7 +298,37 @@ const listarMisPedidos = async (req, res) => {
       limit: parseInt(limit),
       offset: parseInt(offset),
     });
-    res.json(pedidos);
+
+    // Adjuntar la última devolución de cada pedido (el frontend la usa para
+    // mostrar el estado y ocultar el botón "Solicitar devolución").
+    const ids = pedidos.rows.map(p => p.id);
+    const ultimas = new Map();
+    if (ids.length) {
+      const devs = await SolicitudDevolucion.findAll({
+        where: { pedidoId: { [Op.in]: ids } },
+        order: [['createdAt', 'DESC']],
+      });
+      for (const d of devs) {
+        if (!ultimas.has(d.pedidoId)) ultimas.set(d.pedidoId, d);
+      }
+    }
+    const rows = pedidos.rows.map(p => {
+      const d = ultimas.get(p.id);
+      return {
+        ...p.toJSON(),
+        devolucion: d ? {
+          id: d.id,
+          estado: d.estado,
+          monto: parseFloat(d.monto) || 0,
+          motivo: d.motivo || null,
+          aliasCliente: d.aliasCliente || null,
+          aceptadaEn: d.aceptadaEn,
+          pagadaEn: d.pagadaEn,
+          createdAt: d.createdAt,
+        } : null,
+      };
+    });
+    res.json({ count: pedidos.count, rows });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Error al obtener pedidos' });
@@ -445,14 +477,27 @@ const cambiarEstado = async (req, res) => {
 
     // Si se cancela un pedido por transferencia ya pagado/informado, queda
     // una devolución pendiente al cliente para que el admin la resuelva.
+    const motivoCancelacionTxt = typeof motivoCancelacion === 'string' ? motivoCancelacion.trim() : '';
     const reembolsoCancelacion =
       estado === 'cancelado' &&
       pedido.metodoPago === 'transferencia' &&
       ['pagado', 'informado'].includes(pedido.pagoEstado)
         ? parseFloat(pedido.total) || 0
         : 0;
+
+    // Si el cliente cancela un pedido que genera devolución, debe dejar el motivo.
+    if (reembolsoCancelacion > 0 && rol === 'cliente' && !motivoCancelacionTxt) {
+      await t.rollback();
+      return res.status(400).json({ error: 'Contá el motivo de la devolución' });
+    }
+    if (motivoCancelacionTxt.length > 600) {
+      await t.rollback();
+      return res.status(400).json({ error: 'El motivo es demasiado largo (máx. 600 caracteres)' });
+    }
+
     let solicitudCancelacion = null;
     if (reembolsoCancelacion > 0) updates.reembolsoPendiente = reembolsoCancelacion;
+    if (estado === 'cancelado' && motivoCancelacionTxt) updates.motivoCancelacion = motivoCancelacionTxt;
 
     await pedido.update(updates, { transaction: t });
 
@@ -461,9 +506,7 @@ const cambiarEstado = async (req, res) => {
       const syncCancelacion = await sincronizarSolicitudDevolucion({
         pedido,
         monto: reembolsoCancelacion,
-        motivo: motivoCancelacion
-          ? `Cancelación del pedido: ${motivoCancelacion}`
-          : 'Cancelación del pedido',
+        motivo: motivoCancelacionTxt || 'Cancelación del pedido',
         origen: 'cancelacion',
         transaction: t,
       });
@@ -542,7 +585,7 @@ const cambiarEstado = async (req, res) => {
         where: { rol: 'delivery', enLinea: true, fcmToken: { [Op.not]: null } },
         attributes: ['fcmToken'],
       });
-      sendPush(deliverys.map(d => d.fcmToken), '📦 Nuevo pedido disponible', `Hay un pedido listo para retirar cerca tuyo.`, { pedidoId: pedido.id });
+      sendPush(deliverys.map(d => d.fcmToken), '📦 Nuevo pedido disponible', `Hay un pedido listo para retirar cerca tuyo.`, { pedidoId: pedido.id, screen: 'Disponibles' });
     }
 
     // Notificación al cliente (in-app + push en un solo envío)
@@ -555,7 +598,7 @@ const cambiarEstado = async (req, res) => {
     };
     const notifCfg = NOTIF_CLIENTE[estado];
     if (notifCfg) {
-      crearNotificacion(pedido.clienteId, { tipo: 'pedido', ...notifCfg, data: { pedidoId: pedido.id } }).catch(console.error);
+      crearNotificacion(pedido.clienteId, { tipo: 'pedido', ...notifCfg, data: { pedidoId: pedido.id, screen: 'Tracking' } }).catch(console.error);
     }
 
     // Avisar al comerciante (y admin) cuando se cancela un pedido
@@ -578,7 +621,7 @@ const cambiarEstado = async (req, res) => {
             emoji,
             titulo: tituloComercio,
             mensaje: mensajeComercio,
-            data: { pedidoId: pedido.id, screen: 'PedidosActivos' },
+            data: { pedidoId: pedido.id, screen: 'Historial' },
           });
           if (io) {
             io.to(`user:${comercioPedido.usuarioId}`).emit('pedido:cancelado', {
@@ -599,7 +642,8 @@ const cambiarEstado = async (req, res) => {
             mensaje: mensajeComercio,
             data: {
               pedidoId: pedido.id,
-              ...(solicitudCancelacion ? { solicitudDevolucionId: solicitudCancelacion.id, screen: 'Devoluciones' } : {}),
+              screen: solicitudCancelacion ? 'DevolucionPago' : 'HistorialAdmin',
+              ...(solicitudCancelacion ? { solicitudDevolucionId: solicitudCancelacion.id } : {}),
             },
           }).catch(console.error);
         }
@@ -673,7 +717,7 @@ const aceptarDelivery = async (req, res) => {
         emoji:   '🛵',
         titulo:  'Delivery en camino',
         mensaje: `Un repartidor tomó el pedido #${pedido.numeroPedido} y va hacia tu comercio`,
-        data:    { pedidoId: pedido.id },
+        data:    { pedidoId: pedido.id, screen: 'PedidosActivos' },
       }).catch(console.error);
     }
 
@@ -683,7 +727,7 @@ const aceptarDelivery = async (req, res) => {
       emoji:   '🛵',
       titulo:  'Repartidor asignado',
       mensaje: `Un repartidor tomó tu pedido #${pedido.numeroPedido} y va hacia el comercio.`,
-      data:    { pedidoId: pedido.id },
+      data:    { pedidoId: pedido.id, screen: 'Tracking' },
     }).catch(console.error);
 
     res.json({ id: pedido.id, numeroPedido: pedido.numeroPedido, estado: pedido.estado, deliveryId });
@@ -718,7 +762,7 @@ const confirmarRetiro = async (req, res) => {
       emoji:   '🛵',
       titulo:  'Tu pedido va en camino',
       mensaje: `El repartidor ya salió con tu pedido #${pedido.numeroPedido}`,
-      data:    { pedidoId: pedido.id },
+      data:    { pedidoId: pedido.id, screen: 'Tracking' },
     }).catch(console.error);
 
     // Avisar al comerciante que el repartidor retiró el pedido
@@ -729,7 +773,7 @@ const confirmarRetiro = async (req, res) => {
         emoji:   '🛵',
         titulo:  'Pedido retirado por el delivery',
         mensaje: `El repartidor retiró el pedido #${pedido.numeroPedido} y ya va hacia el cliente.`,
-        data:    { pedidoId: pedido.id },
+        data:    { pedidoId: pedido.id, screen: 'Historial' },
       }).catch(console.error);
     }
 
@@ -784,7 +828,7 @@ const confirmarEntrega = async (req, res) => {
       emoji:   '🎉',
       titulo:  '¡Pedido entregado!',
       mensaje: `Tu pedido #${pedido.numeroPedido} fue entregado.`,
-      data:    { pedidoId: pedido.id },
+      data:    { pedidoId: pedido.id, screen: 'Tracking' },
     }).catch(console.error);
 
     // Notificaciones de wallet al comerciante y al delivery
@@ -852,7 +896,7 @@ const calificar = async (req, res) => {
         emoji: '⭐',
         titulo: 'Nueva calificación',
         mensaje: `Recibiste ${calificacionComercio}★ del pedido #${pedido.numeroPedido}${comentarioTxt ? `: "${comentarioTxt}"` : ''}`,
-        data: { pedidoId: pedido.id },
+        data: { pedidoId: pedido.id, screen: 'Historial' },
       }).catch(console.error);
     }
 
@@ -870,7 +914,7 @@ const calificar = async (req, res) => {
         emoji: '⭐',
         titulo: 'Nueva calificación',
         mensaje: `Recibiste ${calificacionDelivery}★ por la entrega del pedido #${pedido.numeroPedido}${comentarioTxt ? `: "${comentarioTxt}"` : ''}`,
-        data: { pedidoId: pedido.id },
+        data: { pedidoId: pedido.id, screen: 'Historial' },
       }).catch(console.error);
     }
 
@@ -1101,7 +1145,7 @@ const editarItems = async (req, res) => {
   const t = await sequelize.transaction();
   try {
     const { id } = req.params;
-    const { items } = req.body;
+    const { items, motivoDevolucion } = req.body;
     const clienteId = req.user.id;
 
     const pedido = await Pedido.findOne({
@@ -1227,6 +1271,18 @@ const editarItems = async (req, res) => {
       }
     }
     const avisoReembolso = nuevoReembolso > reembolsoPrevio + 0.01;
+    const motivoDevolucionTxt = typeof motivoDevolucion === 'string' ? motivoDevolucion.trim() : '';
+
+    // Si la edición genera (o aumenta) una devolución, el cliente debe dejar
+    // un mensaje con el motivo.
+    if (nuevoReembolso > reembolsoPrevio + 0.009 && !motivoDevolucionTxt) {
+      await t.rollback();
+      return res.status(400).json({ error: 'Contá el motivo de la devolución' });
+    }
+    if (motivoDevolucionTxt.length > 600) {
+      await t.rollback();
+      return res.status(400).json({ error: 'El motivo es demasiado largo (máx. 600 caracteres)' });
+    }
 
     // Eliminar detalles anteriores y crear los nuevos
     await DetallePedido.destroy({ where: { pedidoId: pedido.id }, transaction: t });
@@ -1246,9 +1302,7 @@ const editarItems = async (req, res) => {
       const syncDevolucion = await sincronizarSolicitudDevolucion({
         pedido,
         monto: nuevoReembolso,
-        motivo: nuevoReembolso > 0
-          ? `Ajuste del pedido #${pedido.numeroPedido}: el cliente modificó los productos y corresponde devolver $${nuevoReembolso.toLocaleString('es-AR')}.`
-          : 'Ajuste del pedido sin saldo a favor',
+        motivo: motivoDevolucionTxt || null,
         origen: 'edicion',
         transaction: t,
       });
@@ -1277,7 +1331,7 @@ const editarItems = async (req, res) => {
         emoji: '💳',
         titulo: 'Pedido modificado',
         mensaje: `Pedido #${pedido.numeroPedido}: el cliente agregó productos. Falta pagar $${diferenciaPago.toLocaleString('es-AR')}.`,
-        data: { pedidoId: pedido.id },
+        data: { pedidoId: pedido.id, screen: 'PedidosActivos' },
       }).catch(console.error);
     } else if (!avisoReembolso) {
       crearNotificacion(comercio.usuarioId, {
@@ -1285,7 +1339,7 @@ const editarItems = async (req, res) => {
         emoji: '✏️',
         titulo: 'Pedido modificado',
         mensaje: `El cliente modificó el pedido #${pedido.numeroPedido}.`,
-        data: { pedidoId: pedido.id },
+        data: { pedidoId: pedido.id, screen: 'PedidosActivos' },
       }).catch(console.error);
     }
 
@@ -1304,7 +1358,7 @@ const editarItems = async (req, res) => {
         emoji: '💸',
         titulo: 'Devolución a tu favor',
         mensaje: `Por el cambio del pedido #${pedido.numeroPedido} te corresponde una devolución de $${nuevoReembolso.toLocaleString('es-AR')}.`,
-        data: { pedidoId: pedido.id },
+        data: { pedidoId: pedido.id, screen: 'Tracking' },
       }).catch(console.error);
 
       const admins = await User.findAll({ where: { rol: 'admin' }, attributes: ['id'] });
@@ -1316,7 +1370,8 @@ const editarItems = async (req, res) => {
           mensaje,
           data: {
             pedidoId: pedido.id,
-            ...(solicitudDevolucion ? { solicitudDevolucionId: solicitudDevolucion.id, screen: 'Devoluciones' } : {}),
+            screen: solicitudDevolucion ? 'DevolucionPago' : 'HistorialAdmin',
+            ...(solicitudDevolucion ? { solicitudDevolucionId: solicitudDevolucion.id } : {}),
           },
         }).catch(console.error);
       }
@@ -1407,7 +1462,7 @@ const marcarReembolsoResuelto = async (req, res) => {
       emoji: '💸',
       titulo: 'Devolución resuelta',
       mensaje: `La devolución de $${montoReembolso.toLocaleString('es-AR')} del pedido #${pedido.numeroPedido} fue marcada como resuelta.`,
-      data: { pedidoId: pedido.id },
+      data: { pedidoId: pedido.id, screen: 'Tracking' },
     }).catch(console.error);
     res.json({ ok: true, reembolsoPendiente: 0 });
   } catch (err) {

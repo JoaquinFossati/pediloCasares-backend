@@ -28,7 +28,7 @@ async function cancelarVencidos(io) {
         emoji: '❌',
         titulo: 'Pedido cancelado',
         mensaje: `Tu pedido #${pedido.numeroPedido} fue cancelado porque el comercio no respondió a tiempo.`,
-        data: { pedidoId: pedido.id },
+        data: { pedidoId: pedido.id, screen: 'Tracking' },
       }).catch(console.error);
       if (pedido.comercio?.usuarioId) {
         crearNotificacion(pedido.comercio.usuarioId, {
@@ -36,7 +36,7 @@ async function cancelarVencidos(io) {
           emoji: '⏰',
           titulo: 'Pedido cancelado por vencimiento',
           mensaje: `El pedido #${pedido.numeroPedido} se canceló automáticamente porque no fue aceptado a tiempo.`,
-          data: { pedidoId: pedido.id },
+          data: { pedidoId: pedido.id, screen: 'Historial' },
         }).catch(console.error);
       }
 

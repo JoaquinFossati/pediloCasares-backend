@@ -101,7 +101,7 @@ router.post('/comprobante', authenticate, authorize('cliente'), upload.single('c
         emoji: '🧾',
         titulo: 'Comprobante recibido',
         mensaje: `El cliente compartió el comprobante del pedido #${pedido.numeroPedido}`,
-        data: { pedidoId: pedido.id },
+        data: { pedidoId: pedido.id, screen: 'PedidosActivos' },
       }).catch(console.error);
 
       if (io) {

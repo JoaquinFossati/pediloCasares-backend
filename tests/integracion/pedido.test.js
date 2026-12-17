@@ -374,10 +374,20 @@ describe('ciclo de pedido y reparto de dinero', () => {
     );
     await models.User.update({ aliasRetiro: 'cliente.test.alias' }, { where: { id: HORAS.cliente.id } });
 
+    // El cliente reduce el pedido sin motivo: debe rechazarse.
+    const sinMotivo = await api('PUT', `/pedidos/${pedido.id}/items`, {
+      token: tokens.cliente,
+      body: { items: [{ productoId: HORAS.producto.id, cantidad: 1 }] },
+    }).then(() => null).catch((e) => e);
+    expect(sinMotivo?.status).toBe(400);
+
     // El cliente reduce el pedido: 2 -> 1 producto. Devolución = 2090 - 1070 = 1020.
     const editado = await api('PUT', `/pedidos/${pedido.id}/items`, {
       token: tokens.cliente,
-      body: { items: [{ productoId: HORAS.producto.id, cantidad: 1 }] },
+      body: {
+        items: [{ productoId: HORAS.producto.id, cantidad: 1 }],
+        motivoDevolucion: 'Saqué un producto porque me equivoqué al pedir',
+      },
     });
     expect(parseFloat(editado.reembolsoPendiente)).toBe(1020);
 
@@ -385,6 +395,7 @@ describe('ciclo de pedido y reparto de dinero', () => {
     expect(solicitud).toBeTruthy();
     expect(solicitud.estado).toBe('pendiente');
     expect(parseFloat(solicitud.monto)).toBe(1020);
+    expect(solicitud.motivo).toBe('Saqué un producto porque me equivoqué al pedir');
     expect(solicitud.aliasCliente).toBe('cliente.test.alias');
     expect(Array.isArray(solicitud.comprobantes)).toBe(true);
     expect(solicitud.comprobantes).toContain('https://example.test/comprobante.jpg');
@@ -413,6 +424,49 @@ describe('ciclo de pedido y reparto de dinero', () => {
       where: { usuarioId: HORAS.cliente.id, titulo: 'Devolución realizada' },
     });
     expect(notiPagada).toBeTruthy();
+  });
+
+  test('devoluciones: cliente solicita devolución de pedido entregado con motivo obligatorio', async () => {
+    const pedido = await crearPedido({ tipoEntrega: 'delivery', forzar: true });
+    await api('PATCH', `/pagos/${pedido.id}/confirmar`, { token: tokens.admin });
+    await models.Pedido.update(
+      { comprobanteUrl: 'https://example.test/comprobante2.jpg', comprobantes: ['https://example.test/comprobante2.jpg'] },
+      { where: { id: pedido.id } }
+    );
+    await prepararYListo(pedido.id);
+    await entregarDelivery(models, pedido.id);
+
+    // Sin motivo -> 400
+    const sinMotivo = await api('POST', '/devoluciones/solicitar', {
+      token: tokens.cliente,
+      body: { pedidoId: pedido.id },
+    }).then(() => null).catch((e) => e);
+    expect(sinMotivo?.status).toBe(400);
+
+    const res = await api('POST', '/devoluciones/solicitar', {
+      token: tokens.cliente,
+      body: { pedidoId: pedido.id, motivo: 'El pedido llegó en mal estado' },
+    });
+    expect(res.devolucion.estado).toBe('pendiente');
+    expect(parseFloat(res.devolucion.monto)).toBe(2090);
+    expect(res.devolucion.motivo).toBe('El pedido llegó en mal estado');
+    expect(res.devolucion.origen).toBe('solicitud');
+    expect(res.devolucion.comprobantes).toContain('https://example.test/comprobante2.jpg');
+
+    const ped = await models.Pedido.findByPk(pedido.id);
+    expect(parseFloat(ped.reembolsoPendiente)).toBe(2090);
+
+    const notiAdmin = await models.Notificacion.findOne({
+      where: { usuarioId: HORAS.admin.id, titulo: 'Nueva solicitud de devolución' },
+    });
+    expect(notiAdmin).toBeTruthy();
+    expect(notiAdmin.data?.solicitudDevolucionId).toBe(res.devolucion.id);
+    expect(notiAdmin.data?.screen).toBe('DevolucionPago');
+
+    const notiCliente = await models.Notificacion.findOne({
+      where: { usuarioId: HORAS.cliente.id, titulo: 'Solicitud de devolución enviada' },
+    });
+    expect(notiCliente).toBeTruthy();
   });
 
 });

@@ -36,7 +36,7 @@ async function activarEncargues(io) {
         emoji: '🗓️',
         titulo: 'Nuevo encargue',
         mensaje: `Pedido #${pedido.numeroPedido} · $${pedido.total}`,
-        data: { pedidoId: pedido.id },
+        data: { pedidoId: pedido.id, screen: 'PedidosActivos' },
       }).catch(console.error);
 
       crearNotificacion(pedido.clienteId, {
@@ -44,7 +44,7 @@ async function activarEncargues(io) {
         emoji: '🗓️',
         titulo: 'Encargue activado',
         mensaje: `Tu pedido #${pedido.numeroPedido} fue enviado al comercio.`,
-        data: { pedidoId: pedido.id },
+        data: { pedidoId: pedido.id, screen: 'Tracking' },
       }).catch(console.error);
 
       console.log(`[job] Encargue activado: #${pedido.numeroPedido}`);

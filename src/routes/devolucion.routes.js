@@ -3,7 +3,10 @@ const router = express.Router();
 const { authenticate, authorize } = require('../middleware/auth.middleware');
 const devolucionController = require('../controllers/devolucion.controller');
 
-// Todas las rutas son para administradores
+// Cliente: solicita una devolución con motivo obligatorio
+router.post('/solicitar',             authenticate, authorize('cliente'), devolucionController.solicitarCliente);
+
+// Rutas de administradores
 router.get('/admin',                  authenticate, authorize('admin'), devolucionController.listarAdmin);
 router.get('/admin/:id',              authenticate, authorize('admin'), devolucionController.obtenerAdmin);
 router.patch('/admin/:id/aceptar',    authenticate, authorize('admin'), devolucionController.aceptarAdmin);

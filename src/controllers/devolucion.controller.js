@@ -3,7 +3,7 @@ const sequelize = require('../config/database');
 const { SolicitudDevolucion, Pedido, Comercio, User } = require('../models');
 const { crearNotificacion } = require('../services/notificacion.service');
 const { getIO } = require('../config/socketInstance');
-const { ESTADOS_ACTIVOS, comprobantesDePedido } = require('../services/devolucion.service');
+const { ESTADOS_ACTIVOS, comprobantesDePedido, obtenerAliasCliente } = require('../services/devolucion.service');
 
 const includeBase = [
   {
@@ -314,6 +314,120 @@ const actualizarAliasAdmin = async (req, res) => {
   }
 };
 
+// POST /api/devoluciones/solicitar  (cliente)
+// El cliente solicita la devolución de un pedido entregado y pagado por
+// transferencia. El motivo/mensaje es OBLIGATORIO y queda guardado en la
+// solicitud para que lo vea el admin.
+const solicitarCliente = async (req, res) => {
+  const t = await sequelize.transaction();
+  try {
+    const { pedidoId } = req.body || {};
+    const motivo = typeof req.body?.motivo === 'string' ? req.body.motivo.trim() : '';
+    if (!pedidoId) {
+      await t.rollback();
+      return res.status(400).json({ error: 'Falta el pedido' });
+    }
+    if (!motivo) {
+      await t.rollback();
+      return res.status(400).json({ error: 'Contá el motivo de la devolución' });
+    }
+    if (motivo.length > 600) {
+      await t.rollback();
+      return res.status(400).json({ error: 'El motivo es demasiado largo (máx. 600 caracteres)' });
+    }
+
+    const pedido = await Pedido.findOne({
+      where: { id: pedidoId, clienteId: req.user.id },
+      transaction: t,
+      lock: t.LOCK.UPDATE,
+    });
+    if (!pedido) {
+      await t.rollback();
+      return res.status(404).json({ error: 'Pedido no encontrado' });
+    }
+    if (pedido.metodoPago !== 'transferencia' || pedido.pagoEstado !== 'pagado') {
+      await t.rollback();
+      return res.status(400).json({ error: 'Solo podés solicitar devolución de pedidos pagados por transferencia' });
+    }
+    if (pedido.estado !== 'entregado') {
+      await t.rollback();
+      return res.status(400).json({ error: 'Solo podés solicitar devolución de pedidos entregados' });
+    }
+
+    const existentes = await SolicitudDevolucion.findAll({
+      where: { pedidoId: pedido.id },
+      transaction: t,
+    });
+    if (existentes.some(s => ['pendiente', 'aceptada'].includes(s.estado))) {
+      await t.rollback();
+      return res.status(409).json({ error: 'Ya hay una solicitud de devolución en curso para este pedido' });
+    }
+    if (existentes.some(s => s.estado === 'pagada')) {
+      await t.rollback();
+      return res.status(409).json({ error: 'Este pedido ya tiene una devolución realizada' });
+    }
+
+    const monto = Math.round((parseFloat(pedido.total) || 0) * 100) / 100;
+    if (monto <= 0) {
+      await t.rollback();
+      return res.status(400).json({ error: 'El pedido no tiene monto para devolver' });
+    }
+
+    const alias = await obtenerAliasCliente(pedido.clienteId, t);
+    const solicitud = await SolicitudDevolucion.create({
+      pedidoId: pedido.id,
+      clienteId: pedido.clienteId,
+      monto,
+      motivo,
+      origen: 'solicitud',
+      estado: 'pendiente',
+      aliasCliente: alias || null,
+      comprobantes: comprobantesDePedido(pedido),
+    }, { transaction: t });
+
+    await pedido.update({ reembolsoPendiente: monto }, { transaction: t });
+    await t.commit();
+
+    const montoTxt = monto.toLocaleString('es-AR');
+    const numeroPedido = pedido.numeroPedido;
+    const nombreCliente = req.user.nombre || 'Un cliente';
+
+    const admins = await User.findAll({ where: { rol: 'admin', estado: true }, attributes: ['id'] });
+    for (const adminUser of admins) {
+      crearNotificacion(adminUser.id, {
+        tipo: 'pedido',
+        emoji: '💸',
+        titulo: 'Nueva solicitud de devolución',
+        mensaje: `${nombreCliente} pidió una devolución de $${montoTxt} del pedido #${numeroPedido}. Motivo: ${motivo}`,
+        data: {
+          pedidoId: pedido.id,
+          solicitudDevolucionId: solicitud.id,
+          screen: 'DevolucionPago',
+        },
+      }).catch(console.error);
+    }
+
+    crearNotificacion(pedido.clienteId, {
+      tipo: 'pedido',
+      emoji: '📨',
+      titulo: 'Solicitud de devolución enviada',
+      mensaje: `Recibimos tu solicitud de devolución de $${montoTxt} del pedido #${numeroPedido}. El admin la va a revisar.`,
+      data: {
+        pedidoId: pedido.id,
+        solicitudDevolucionId: solicitud.id,
+        screen: 'Tracking',
+      },
+    }).catch(console.error);
+
+    const conIncludes = await obtenerConIncludes(solicitud.id);
+    res.status(201).json({ ok: true, devolucion: serializarDevolucion(conIncludes) });
+  } catch (err) {
+    await t.rollback();
+    console.error('[devoluciones] solicitarCliente error:', err.message || err);
+    res.status(500).json({ error: 'No se pudo enviar la solicitud de devolución' });
+  }
+};
+
 module.exports = {
   listarAdmin,
   obtenerAdmin,
@@ -321,4 +435,5 @@ module.exports = {
   pagarAdmin,
   rechazarAdmin,
   actualizarAliasAdmin,
+  solicitarCliente,
 };

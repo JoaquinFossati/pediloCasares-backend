@@ -71,7 +71,7 @@ const testPush = async (req, res) => {
       user.fcmToken,
       '🔔 Prueba de notificación',
       'Si ves esto, las notificaciones de Pintó funcionan correctamente.',
-      { test: true }
+      { test: true, screen: 'Notificaciones' }
     );
     if (result.error) {
       return res.status(502).json({
